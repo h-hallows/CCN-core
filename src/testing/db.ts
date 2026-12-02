@@ -84,19 +84,53 @@ export async function truncateAll(handle: DbHandle): Promise<void> {
   if (rows.length === 0) return;
   const names = rows.map((r) => `"${r.table_name}"`).join(', ');
 
-  // Ordering removes the cause; the retry covers anything else holding a lock when a
-  // suite starts, which would otherwise fail the whole file rather than one test.
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      await handle.exec(`TRUNCATE ${names} RESTART IDENTITY CASCADE;`);
-      return;
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (attempt >= 3 || !/deadlock|lock timeout|could not obtain lock/i.test(message)) {
-        throw err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+  /*
+   * Migration 0031 put a BEFORE TRUNCATE guard on the eleven append-only tables, which
+   * is the whole point of it: TRUNCATE fires no row-level trigger, so it was the one
+   * statement that could empty the § 1812.529 register and the audit log in silence.
+   * Resetting a test database is the one legitimate caller, and it has to stand the
+   * guards down to do it.
+   *
+   * Read from the catalogue, not from a list in this file. A twelfth append-only table
+   * gets its guard from the same loop in 0031 and is handled here without anyone
+   * remembering to come back.
+   *
+   * Re-enabled in `finally`. A guard left standing down does not make these tests pass
+   * quietly — the TRUNCATE assertions in invariants.test.ts expect a refusal and would
+   * fail loudly — but a test run is not a reason to leave a statutory record unguarded
+   * on a database somebody pointed TEST_DATABASE_URL at.
+   */
+  const guards = await handle.query<{ table_name: string; trigger_name: string }>(
+    `SELECT c.relname AS table_name, t.tgname AS trigger_name
+       FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+      WHERE NOT t.tgisinternal AND t.tgname LIKE '%\\_no\\_truncate'
+      ORDER BY c.relname`,
+  );
+  const setGuards = async (state: 'ENABLE' | 'DISABLE'): Promise<void> => {
+    for (const g of guards) {
+      await handle.exec(
+        `ALTER TABLE "${g.table_name}" ${state} TRIGGER "${g.trigger_name}";`);
     }
+  };
+
+  await setGuards('DISABLE');
+  try {
+    // Ordering removes the cause; the retry covers anything else holding a lock when a
+    // suite starts, which would otherwise fail the whole file rather than one test.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await handle.exec(`TRUNCATE ${names} RESTART IDENTITY CASCADE;`);
+        return;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (attempt >= 3 || !/deadlock|lock timeout|could not obtain lock/i.test(message)) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 150 * attempt));
+      }
+    }
+  } finally {
+    await setGuards('ENABLE');
   }
 }
 

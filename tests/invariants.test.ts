@@ -574,3 +574,131 @@ describe('the one phrase the identifier rules excuse', () => {
     }
   });
 });
+
+/**
+ * TRUNCATE is a deletion, and for eleven tables it was the only one nothing refused.
+ *
+ * Every `deny_mutation()` trigger was `FOR EACH ROW`, and TRUNCATE fires no row-level
+ * trigger — it unlinks the heap rather than deleting rows. So the statement that
+ * removes every row was the one statement the append-only guards never saw.
+ * `BEGIN; TRUNCATE audit_log;` removed 928 rows and raised nothing, which is recorded
+ * in NEXT.md. The tables reached include `assignment_log`, the § 1812.529 permanent
+ * record, and `audit_log`, the only account of who read what — on a screen that tells
+ * the operator "nothing here is deleted, and nothing can be".
+ *
+ * Each table is attempted on its own. A single TRUNCATE naming all eleven would be
+ * refused by whichever guard fired first and would pass with ten of them missing.
+ */
+describe('append-only means TRUNCATE too', () => {
+  const APPEND_ONLY = [
+    'advertising_log', 'assignment_log', 'audit_log', 'credential_events', 'disclosures',
+    'documents', 'fee_schedules', 'metric_events', 'rate_ranges', 'referral_feedback',
+    'referrals', 'timeline_entries',
+  ] as const;
+
+  /*
+   * One guard at a time, which takes some care to prove.
+   *
+   * Four of these tables are referenced by a foreign key, so a plain TRUNCATE is
+   * refused by Postgres before any trigger runs — "cannot truncate a table referenced
+   * in a foreign key constraint", which is a real protection but not this one, and it
+   * disappears the moment somebody writes CASCADE. And with CASCADE the statement
+   * reaches several guarded tables at once, so whichever guard fires first would pass
+   * the test for ten tables that had none.
+   *
+   * So: stand down every guard except the one under test, TRUNCATE that table with
+   * CASCADE, and require the refusal to name it. Restored in `finally`.
+   */
+  async function setGuards(state: 'ENABLE' | 'DISABLE', except?: string): Promise<void> {
+    const guards = await db.query<{ table_name: string; trigger_name: string }>(
+      `SELECT c.relname AS table_name, t.tgname AS trigger_name
+         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE NOT t.tgisinternal AND t.tgname LIKE '%\\_no\\_truncate'`);
+    for (const g of guards) {
+      if (g.table_name === except) continue;
+      await db.exec(`ALTER TABLE "${g.table_name}" ${state} TRIGGER "${g.trigger_name}";`);
+    }
+  }
+
+  it.each(APPEND_ONLY)('refuses TRUNCATE on %s, by its own guard', async (table) => {
+    await setGuards('DISABLE', table);
+    try {
+      await expectRejection(
+        () => db.query(`TRUNCATE ${table} CASCADE`),
+        new RegExp(`append-only: TRUNCATE on ${table} is not permitted`),
+      );
+    } finally {
+      await setGuards('ENABLE', table);
+    }
+  });
+
+  it('refuses it inside a transaction, where it would otherwise roll back silently', async () => {
+    // How it was found. A TRUNCATE in a transaction that is then rolled back leaves no
+    // trace, so the absence of a guard is invisible from the outside.
+    await expectRejection(
+      () => db.transaction(async (tx) => { await tx.query(`TRUNCATE audit_log`); }),
+      /append-only: TRUNCATE on audit_log/,
+    );
+  });
+
+  it('refuses it via CASCADE from another table', async () => {
+    /*
+     * The realistic accident: a TRUNCATE aimed at `cases`, which has to cascade to the
+     * referrals and timeline entries that reference it. A statement-level trigger fires
+     * for every table the cascade reaches, so the guard holds — and the proof matters,
+     * because this is the form somebody would actually type.
+     */
+    await expectRejection(
+      () => db.query(`TRUNCATE cases CASCADE`),
+      /append-only: TRUNCATE on (referrals|timeline_entries|disclosures|assignment_log|metric_events|referral_feedback|documents)/,
+    );
+  });
+
+  it('guards every table that carries a row-level append-only trigger', async () => {
+    /*
+     * The list in 0031 against the tables that are actually append-only, read from the
+     * catalogue. A twelfth such table added later without a statement-level guard fails
+     * here rather than being discovered by whoever truncates it.
+     */
+    /*
+     * Keyed on the trigger timing, not on the function name. Five of these tables use
+     * a bespoke guard — `disclosure_guard`, `documents_guard`,
+     * `referral_feedback_guard`, `deny_mutation_except_withdrawal`,
+     * `fee_schedule_guard` — and a query that looked for `deny_mutation` found seven
+     * tables, not twelve. `fee_schedules` is the one that list actually left out of
+     * 0031's first draft: the § 1812.527 record of what this registry published, with
+     * the same hole, missing because grepping for a function name is not the same as
+     * asking which tables refuse a deletion.
+     */
+    const rowGuarded = await db.query<{ table_name: string }>(
+      `SELECT DISTINCT c.relname AS table_name
+         FROM pg_trigger t
+         JOIN pg_class c ON c.oid = t.tgrelid
+        WHERE NOT t.tgisinternal
+          AND (t.tgtype & 8) <> 0      -- fires on DELETE
+          AND (t.tgtype & 1) <> 0      -- FOR EACH ROW
+        ORDER BY c.relname`,
+    );
+    const truncateGuarded = await db.query<{ table_name: string }>(
+      `SELECT DISTINCT c.relname AS table_name
+         FROM pg_trigger t
+         JOIN pg_class c ON c.oid = t.tgrelid
+         JOIN pg_proc p ON p.oid = t.tgfoid
+        WHERE NOT t.tgisinternal
+          AND p.proname = 'deny_mutation'
+          AND (t.tgtype & 32) <> 0     -- fires on TRUNCATE
+        ORDER BY c.relname`,
+    );
+
+    const names = (rows: { table_name: string }[]) => rows.map((r) => r.table_name).sort();
+    expect(names(rowGuarded)).toEqual([...APPEND_ONLY].sort());
+    expect(names(truncateGuarded)).toEqual([...APPEND_ONLY].sort());
+  });
+
+  it('leaves a table that is not append-only alone', async () => {
+    // Not everything is a record. `inquiries` is a front-door table an operator may
+    // genuinely clear, and a guard on it would be a guard nobody could explain.
+    await db.query(`TRUNCATE inquiries CASCADE`);
+    expect(await db.query(`SELECT 1 FROM inquiries`)).toEqual([]);
+  });
+});
