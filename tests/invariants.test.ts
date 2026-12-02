@@ -1212,3 +1212,78 @@ describe('the statutory exception is exactly the statute', () => {
     }
   });
 });
+
+/**
+ * I5 — a stored rate is a number a person said. Migration 0039.
+ *
+ * `providers.rate_hourly` is `numeric(6,2)` with no CHECK. The `> 0, <= 1000` bound
+ * existed only in three zod schemas in the console's actions file, and
+ * `lib/queries/providerEdits.ts` — the module those actions call, and the only thing
+ * that writes the column — applied none of it.
+ *
+ * Worth a constraint rather than a note because of what I5 says: the figure is the
+ * provider's own and nothing in this system computes, suggests, caps or defaults it
+ * (§ 1812.5095(b)(3)). So the only thing making a stored rate meaningful is that a person
+ * said it, and a value no person could have said is not a weaker version of that.
+ */
+describe('a stated rate', () => {
+  it('refuses a negative one', async () => {
+    const [p] = await db.query<{ id: string }>(`SELECT id FROM providers LIMIT 1`);
+    await expectRejection(
+      () => db.query(`UPDATE providers SET rate_hourly = -5 WHERE id = $1`, [p!.id]),
+      /providers_stated_rate_is_sayable|check constraint/i);
+  });
+
+  it('refuses zero, which is not a rate either', async () => {
+    const [p] = await db.query<{ id: string }>(`SELECT id FROM providers LIMIT 1`);
+    await expectRejection(
+      () => db.query(`UPDATE providers SET rate_hourly = 0 WHERE id = $1`, [p!.id]),
+      /providers_stated_rate_is_sayable|check constraint/i);
+  });
+
+  it('refuses a four-figure one, which is a typo rather than a rate', async () => {
+    const [p] = await db.query<{ id: string }>(`SELECT id FROM providers LIMIT 1`);
+    await expectRejection(
+      () => db.query(`UPDATE providers SET rate_hourly = 3400 WHERE id = $1`, [p!.id]),
+      /providers_stated_rate_is_sayable|check constraint/i);
+  });
+
+  it('permits NULL, because a provider may want to talk about it instead', async () => {
+    /*
+     * The half that matters most to I5. "No rate stated" is a real and common answer —
+     * the console's own copy says "Leave it empty if they would rather talk about it" —
+     * and a constraint that refused it would be this system requiring a figure, which
+     * is a short step from suggesting one.
+     *
+     * This passes whether or not the constraint says `rate_hourly IS NULL OR`, because
+     * a CHECK passes a row whose expression is NULL. A sabotage proved that. So this
+     * test is a statement about behaviour rather than about the clause, and the clause
+     * is documentation — which is what the migration now says about it.
+     */
+    const [p] = await db.query<{ id: string; rate_hourly: string | null }>(
+      `SELECT id, rate_hourly::text FROM providers WHERE rate_hourly IS NOT NULL LIMIT 1`);
+    const was = p!.rate_hourly;
+    try {
+      await db.query(`UPDATE providers SET rate_hourly = NULL WHERE id = $1`, [p!.id]);
+      const [after] = await db.query<{ rate_hourly: string | null }>(
+        `SELECT rate_hourly::text FROM providers WHERE id = $1`, [p!.id]);
+      expect(after!.rate_hourly).toBeNull();
+    } finally {
+      await db.query(`UPDATE providers SET rate_hourly = $2::numeric WHERE id = $1`,
+        [p!.id, was]);
+    }
+  });
+
+  it('permits every rate the seed states, so the bound is not capping anybody', async () => {
+    // The ceiling is a typo guard and has to stay far above any real rate, or it becomes
+    // the cap I5 forbids. Asserted against the seeded roster rather than asserted to be
+    // generous in a comment.
+    const [row] = await db.query<{ n: string; max: string | null }>(
+      `SELECT count(*)::text AS n, max(rate_hourly)::text AS max FROM providers
+        WHERE rate_hourly IS NOT NULL`);
+    expect(Number(row!.n), 'no provider states a rate, so this proves nothing')
+      .toBeGreaterThan(0);
+    expect(Number(row!.max), 'a seeded rate is within an order of magnitude of the '
+      + 'ceiling — raise the ceiling rather than lowering the rate').toBeLessThan(500);
+  });
+});

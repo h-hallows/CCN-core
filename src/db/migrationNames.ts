@@ -58,4 +58,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0036_the_gate_claimed_to_fail_closed.sql',
   '0037_which_rows_block_a_validate.sql',
   '0038_a_disclosure_records_which_wording_each_text_was.sql',
+  '0039_a_stated_rate_is_a_number_somebody_said.sql',
 ];
