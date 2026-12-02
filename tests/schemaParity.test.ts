@@ -80,3 +80,39 @@ describe('schema and migrations describe the same database', () => {
     expect(problems, problems.join('\n')).toEqual([]);
   });
 });
+
+
+/**
+ * The seed must not itself violate a constraint nobody has validated.
+ *
+ * Five CHECK constraints are NOT VALID — deliberately, because the rows already in the
+ * table are the drift and the constraint is about what may be written from here on.
+ * `v_unvalidated_constraint_violations` (migration 0037) is the queue of rows that stop
+ * each one being validated.
+ *
+ * Here rather than in invariants.test.ts, because that file's I3 fixture deliberately
+ * writes a row that predates 0027 and the claim would be order-dependent. This file
+ * reads the schema and writes nothing.
+ */
+describe('the VALIDATE CONSTRAINT queue opens empty', () => {
+  it('reports no violating rows on a freshly seeded database', async () => {
+    // A queue that opens with work in it that nobody can act on is a screen an operator
+    // learns to ignore, and then the real entry arrives into a list already being
+    // ignored.
+    const rows = await db.query<{ constraint_name: string; violating_rows: string }>(
+      `SELECT constraint_name, violating_rows::text AS violating_rows
+         FROM v_unvalidated_constraint_violations
+        WHERE violating_rows > 0`);
+    expect(
+      rows.map((r) => `${r.constraint_name}: ${r.violating_rows}`),
+      'the seed violates a NOT VALID constraint',
+    ).toEqual([]);
+  });
+
+  it('has something to report on, so this is not passing on an empty view', async () => {
+    // The other half, and the reason the test above is not vacuous: an empty view and a
+    // clean database look identical from there.
+    const all = await db.query(`SELECT 1 FROM v_unvalidated_constraint_violations`);
+    expect(all.length, 'the view lists no constraints at all').toBeGreaterThan(0);
+  });
+});

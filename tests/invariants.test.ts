@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DbHandle } from '../src/db/client';
 import {
-  caseIdWhere, expectDenied, expectRejection, providerIdByName, seededDb,
+  asClaims, caseIdWhere, expectDenied, expectRejection, providerIdByName, seededDb,
 } from '../src/testing/db';
 
 let db: DbHandle;
@@ -754,5 +754,219 @@ describe('expectDenied', () => {
     await expect(
       expectDenied(() => db.query(`SELECT 1`)),
     ).rejects.toThrow(/expected the statement to be rejected/i);
+  });
+});
+
+/**
+ * The VALIDATE CONSTRAINT queue. Migration 0037.
+ *
+ * Five CHECK constraints are NOT VALID, each on purpose: the rows already in the table
+ * are the drift, and the constraint is about what may be written from here on. 0004 said
+ * it plainest — "run VALIDATE CONSTRAINT once the operator has worked through the
+ * existing nurses" — and no migration ever has, because nobody could see what was left.
+ *
+ * A NOT VALID constraint is a promise deferred. It binds every new row and the old rows
+ * sit behind it with no queue, no count and no screen.
+ */
+describe('unvalidated constraints', () => {
+  it('lists every NOT VALID check constraint in the schema', async () => {
+    /*
+     * Against the catalogue, not against a number. The work order said twelve, which is
+     * the count of `NOT VALID` occurrences in the migration files — several migrations
+     * drop and re-add the same named constraint to widen a vocabulary, and each re-add
+     * replaces the one before. The database has fewer, and whichever is right it is not
+     * a figure to hard-code: a constraint added next year must appear here without
+     * anybody remembering this test.
+     */
+    const expected = await db.query<{ name: string }>(
+      `SELECT con.conname AS name
+         FROM pg_constraint con
+         JOIN pg_class rel ON rel.oid = con.conrelid
+         JOIN pg_namespace ns ON ns.oid = rel.relnamespace
+        WHERE con.contype = 'c' AND NOT con.convalidated
+          AND ns.nspname = current_schema()
+        ORDER BY 1`);
+    expect(expected.length, 'no NOT VALID constraints at all — has one been validated?')
+      .toBeGreaterThan(0);
+
+    const reported = await db.query<{ constraint_name: string }>(
+      `SELECT constraint_name FROM v_unvalidated_constraint_violations
+        ORDER BY constraint_name`);
+    expect(reported.map((r) => r.constraint_name))
+      .toEqual(expected.map((e) => e.name));
+  });
+
+  /*
+   * "The seed violates nothing" is asserted in schemaParity.test.ts, not here. This
+   * file's own I3 fixture deliberately writes a subjectless disclosure — a row that
+   * predates 0027 — so by the time this describe runs the queue legitimately has one
+   * entry in it, and a clean-seed claim made here would be order-dependent.
+   */
+
+  it('counts the rows that actually block one, and only those', async () => {
+    /*
+     * Driven with a real violation. `disclosures_name_their_provider` requires
+     * `for_provider_id IS NOT NULL`, and a row that predates 0027 does not have one —
+     * which is the shape the constraint was added NOT VALID for. Producing one means
+     * standing down the three controls that now prevent it, which is a fair description
+     * of what "predates them" means, and they go back in `finally`.
+     */
+    const [h] = await db.query<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area)
+       VALUES ('Validate queue fixture', 'Fixture DM', 'Son', 'Brentwood') RETURNING id`);
+    const [c] = await db.query<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'companion', 'routine', 'matching') RETURNING id`, [h!.id]);
+    const [tl] = await db.query<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body)
+       VALUES ($1, 'disclosure', 'operator', 'fixture') RETURNING id`, [c!.id]);
+
+    const queued = async (): Promise<number> => {
+      const [row] = await db.query<{ n: string }>(
+        `SELECT violating_rows::text AS n FROM v_unvalidated_constraint_violations
+          WHERE constraint_name = 'disclosures_name_their_provider'`);
+      return Number(row!.n);
+    };
+    const before = await queued();
+
+    try {
+      await db.exec(`
+        ALTER TABLE disclosures DISABLE TRIGGER trg_derive_nurse_disclosure;
+        ALTER TABLE disclosures DROP CONSTRAINT disclosures_name_their_provider;
+      `);
+      await db.query(
+        `INSERT INTO disclosures
+           (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on)
+         VALUES ($1, $2, 'Fixture DM', 'operator', 'phone',
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date + 3)`,
+        [c!.id, tl!.id]);
+    } finally {
+      await db.exec(`
+        ALTER TABLE disclosures
+          ADD CONSTRAINT disclosures_name_their_provider
+            CHECK (for_provider_id IS NOT NULL) NOT VALID;
+        ALTER TABLE disclosures ENABLE TRIGGER trg_derive_nurse_disclosure;
+      `);
+    }
+
+    expect(await queued(), 'the queue did not notice a row that blocks a validate')
+      .toBe(before + 1);
+
+    // And nothing else moved. A view that over-reports is a queue nobody works.
+    const others = await db.query<{ constraint_name: string }>(
+      `SELECT constraint_name FROM v_unvalidated_constraint_violations
+        WHERE violating_rows > 0 AND constraint_name <> 'disclosures_name_their_provider'`);
+    expect(others.map((r) => r.constraint_name)).toEqual([]);
+  });
+
+  it('does not tell a portal caller how much drift there is', async () => {
+    /*
+     * WHICH SETTING IS DOING THE WORK, because the first version of this test got it
+     * wrong and a sabotage showed it.
+     *
+     * The view carries `security_invoker = true`, and flipping that to false left this
+     * green: a view's invoker setting decides whose PERMISSIONS are checked, and the
+     * function it selects from is plain invoker-rights, so the dynamic counts inside it
+     * run under the caller's own row-level security either way. The thing that would
+     * actually leak is `unvalidated_constraint_violations()` becoming SECURITY DEFINER,
+     * which is a one-word edit on a function whose siblings in this schema
+     * (`case_area_for_provider`, `household_profile_for`) all are.
+     *
+     * So the control is asserted off the catalogue, and the behaviour is driven below
+     * with drift this test creates rather than drift it happens to find.
+     */
+    const [fn] = await db.query<{ prosecdef: boolean }>(
+      `SELECT prosecdef FROM pg_proc
+        WHERE proname = 'unvalidated_constraint_violations'`);
+    expect(
+      fn!.prosecdef,
+      'unvalidated_constraint_violations is SECURITY DEFINER: a portal caller would '
+      + "read the registry's unfinished compliance work, including how many credentials "
+      + 'have no § 1812.528 inspection date',
+    ).toBe(false);
+
+    const [vw] = await db.query<{ opts: string | null }>(
+      `SELECT array_to_string(reloptions, ',') AS opts
+         FROM pg_class WHERE relname = 'v_unvalidated_constraint_violations'`);
+    expect(vw!.opts, 'the view lost security_invoker').toContain('security_invoker=true');
+  });
+
+  it('counts for the caller, not for the owner', async () => {
+    /*
+     * Drift created here, so the assertion does not depend on another test having left
+     * some. The subjectless disclosure belongs to a household this caller is not in, so
+     * the owner counts it and the household must not.
+     */
+    const [h] = await db.query<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area)
+       VALUES ('Drift fixture', 'Fixture DM', 'Son', 'Brentwood') RETURNING id`);
+    const [c] = await db.query<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'companion', 'routine', 'matching') RETURNING id`, [h!.id]);
+    const [tl] = await db.query<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body)
+       VALUES ($1, 'disclosure', 'operator', 'fixture') RETURNING id`, [c!.id]);
+    try {
+      await db.exec(`
+        ALTER TABLE disclosures DISABLE TRIGGER trg_derive_nurse_disclosure;
+        ALTER TABLE disclosures DROP CONSTRAINT disclosures_name_their_provider;
+      `);
+      await db.query(
+        `INSERT INTO disclosures
+           (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on)
+         VALUES ($1, $2, 'Fixture DM', 'operator', 'phone',
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date + 3)`,
+        [c!.id, tl!.id]);
+    } finally {
+      await db.exec(`
+        ALTER TABLE disclosures
+          ADD CONSTRAINT disclosures_name_their_provider
+            CHECK (for_provider_id IS NOT NULL) NOT VALID;
+        ALTER TABLE disclosures ENABLE TRIGGER trg_derive_nurse_disclosure;
+      `);
+    }
+
+    const owner = await db.query<{ n: string }>(
+      `SELECT violating_rows::text AS n FROM v_unvalidated_constraint_violations
+        WHERE constraint_name = 'disclosures_name_their_provider'`);
+    expect(Number(owner[0]!.n), 'the owner cannot see the drift this test created')
+      .toBeGreaterThan(0);
+
+    // A household in a different household's record entirely.
+    const [other] = await db.query<{ id: string }>(
+      `SELECT household_id AS id FROM cases WHERE household_id <> $1 LIMIT 1`, [h!.id]);
+    const [user] = await db.query<{ id: string }>(
+      `INSERT INTO users (email, display_name, role)
+       VALUES ('validate-queue@example.com', 'queue fixture', 'household')
+       ON CONFLICT (email) DO UPDATE SET role = 'household' RETURNING id`);
+    await db.query(
+      `INSERT INTO household_users (user_id, household_id) VALUES ($1,$2)
+       ON CONFLICT DO NOTHING`, [user!.id, other!.id]);
+
+    const asHousehold = await asClaims(db, {
+      ccn_role: 'household', ccn_user_id: user!.id, ccn_household_id: other!.id,
+    }, (tx) => tx.query<{ n: string }>(
+      `SELECT violating_rows::text AS n FROM v_unvalidated_constraint_violations
+        WHERE constraint_name = 'disclosures_name_their_provider'`));
+    expect(
+      Number(asHousehold[0]!.n),
+      "the queue reported another household's drift to a portal caller",
+    ).toBe(0);
+  });
+
+  it('treats a NULL as satisfying the check, which is what Postgres does', async () => {
+    /*
+     * `WHERE NOT (expr)` and not `WHERE expr IS NOT TRUE`. A CHECK passes a row whose
+     * expression is NULL — that is the rule every NULL-tolerant constraint in this
+     * schema relies on, `nurse_license_inspected` included, and a view that counted
+     * NULLs as violations would report work that VALIDATE CONSTRAINT would not demand.
+     */
+    const [row] = await db.query<{ blocked: boolean }>(
+      // The constraint's own semantics, asked of Postgres rather than assumed.
+      `SELECT NOT (NULL::boolean) IS NOT TRUE AS blocked`);
+    expect(row!.blocked).toBe(false);
+    const fn = await db.query<{ src: string }>(
+      `SELECT prosrc AS src FROM pg_proc WHERE proname = 'unvalidated_constraint_violations'`);
+    expect(fn[0]!.src).toContain('WHERE NOT (%s)');
   });
 });
