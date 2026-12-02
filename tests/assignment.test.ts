@@ -118,9 +118,8 @@ describe('the commit check — a referral cannot exist without its sheet', () =>
 
   it('accepts the same referral when the entry goes in with it', async () => {
     const kase = await skilledCase();
-    const disclosureId = await disclosureOn(kase.id);
     const referralId = await insertReferral(db,
-      { caseId: kase.id, providerId: kase.provider, disclosureId });
+      { caseId: kase.id, providerId: kase.provider });
     const row = await one<{ n: string }>(
       `SELECT count(*) AS n FROM assignment_log WHERE referral_id = $1`, [referralId]);
     expect(Number(row.n)).toBe(1);

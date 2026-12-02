@@ -413,12 +413,12 @@ describe('W7 — what the client portal may read', () => {
       [caseId])).id;
 
     // A referral on this household's case, and one on somebody else's.
-    ownReferralId = await insertReferral(db, { caseId, providerId, disclosureId });
+    ownReferralId = await insertReferral(db, { caseId, providerId });
 
     const otherCase = await one<{ id: string }>(
       `SELECT id FROM cases WHERE household_id = $1 LIMIT 1`, [otherHouseholdId]);
     otherReferralId = await insertReferral(db,
-      { caseId: otherCase.id, providerId, disclosureId });
+      { caseId: otherCase.id, providerId });
 
     feedbackId = (await one<{ id: string }>(
       `INSERT INTO referral_feedback (referral_id, referral_service_rating, would_refer_again, notes)
@@ -527,7 +527,7 @@ describe('W7 — a household can still name the person in its house', () => {
 
     // Referred to this household's case, then the bench taken down — the ordinary
     // sequence, and the one that used to make the provider invisible.
-    await insertReferral(db, { caseId, providerId: engagedId, disclosureId });
+    await insertReferral(db, { caseId, providerId: engagedId });
 
     withdrawnListId = (await one<{ id: string }>(
       `INSERT INTO published_shortlists (case_id, published_by, withdrawn_at)

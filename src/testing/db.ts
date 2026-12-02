@@ -145,15 +145,23 @@ export async function expectDenied(run: () => Promise<unknown>): Promise<void> {
  * the statute was enforced — correctly, because that is what the enforcement is for. The
  * helper exists so a test does not have to restate the pairing, and so a fixture cannot
  * drift into a shape production can no longer produce.
+ *
+ * THE DISCLOSURE IS WRITTEN HERE, not passed in. It used to be a parameter, and two
+ * callers handed the same seeded disclosure to referrals on different cases — a fixture
+ * that could only ever have worked because the database was not checking, which is
+ * exactly what 0028 added. A helper that takes a disclosure id invites that mistake
+ * again, so it no longer takes one: the disclosure is made for this case and this
+ * provider, the way makeReferral makes it.
  */
 export async function insertReferral(
   handle: DbHandle,
   input: {
     caseId: string;
     providerId: string;
-    disclosureId: string;
     referredBy?: string;
     outcome?: string | null;
+    /** Recorded as delivered, so an armed nursing disclosure does not block `active`. */
+    nurseDisclosureDelivered?: boolean;
   },
 ): Promise<string> {
   const { isSkilled } = await import('../domain/care');
@@ -163,13 +171,35 @@ export async function insertReferral(
       `SELECT care, fee_pct FROM cases WHERE id = $1`, [input.caseId]);
     if (!kase) throw new Error(`insertReferral: no case ${input.caseId}`);
 
+    const [tl] = await tx.query<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'test', 'Spoken disclosure given (test fixture).', $2)
+       RETURNING id`,
+      [input.caseId, input.providerId],
+    );
+    const [disc] = await tx.query<{ id: string }>(
+      // California, not the server's clock. tests/sqlClock.test.ts enforces this and
+      // caught the first draft of these lines.
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id, nurse_disclosure_sent_on, nurse_disclosure_method)
+       VALUES ($1, $2, 'test fixture', 'test', 'phone',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3,
+               CASE WHEN $4 THEN (now() AT TIME ZONE 'America/Los_Angeles')::date END,
+               CASE WHEN $4 THEN 'phone' END)
+       RETURNING id`,
+      [input.caseId, tl!.id, input.providerId,
+        input.nurseDisclosureDelivered !== false],
+    );
+    if (!disc) throw new Error('insertReferral: the disclosure did not insert');
+
     const [ref] = await tx.query<{ id: string }>(
       `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by, outcome,
                               outcome_at)
        VALUES ($1, $2, $3, $4, $5::referral_outcome,
                CASE WHEN $5::referral_outcome IS NULL THEN NULL ELSE now() END)
        RETURNING id`,
-      [input.caseId, input.providerId, input.disclosureId, input.referredBy ?? 'operator',
+      [input.caseId, input.providerId, disc.id, input.referredBy ?? 'operator',
         input.outcome ?? null],
     );
     if (!ref) throw new Error('insertReferral: the referral did not insert');

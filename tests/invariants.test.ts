@@ -34,8 +34,126 @@ describe('I3 — no referral without a disclosure', () => {
         `INSERT INTO referrals (case_id, provider_id, referred_by) VALUES ($1,$2,'test')`,
         [caseId, providerId],
       ),
-      /disclosure_id|not-null|null value/i,
+      // 0028's trigger speaks first, since a BEFORE INSERT trigger runs ahead of the
+      // column constraints. Either refusal names the missing disclosure.
+      /disclosure_id|not-null|null value|must cite the disclosure/i,
     );
+  });
+
+  /*
+   * The foreign key proved a disclosure row existed. It never proved the row was this
+   * case's, or about this provider — so one disclosure could back every referral in
+   * the table across unrelated households, and the register would read as compliant
+   * under audit. The correct pairing lived in one function in one repository.
+   *
+   * These insert directly, which is the point: the trigger has to hold where the
+   * application is not.
+   */
+  async function referrableCase(
+    label: string,
+    providerName: string,
+  ): Promise<{ caseId: string; providerId: string; disclosureId: string }> {
+    const [h] = await db.query<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area,
+                               physician_name)
+       VALUES ($1, 'Fixture DM', 'Daughter', 'Brentwood', 'Dr Fixture') RETURNING id`,
+      [label],
+    );
+    const [c] = await db.query<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'companion', 'routine', 'referred') RETURNING id`, [h!.id],
+    );
+    const providerId = await providerIdByName(db, providerName);
+    const [tl] = await db.query<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture', $2) RETURNING id`,
+      [c!.id, providerId],
+    );
+    const [d] = await db.query<{ id: string }>(
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3)
+       RETURNING id`,
+      [c!.id, tl!.id, providerId],
+    );
+    return { caseId: c!.id, providerId, disclosureId: d!.id };
+  }
+
+  it('rejects a referral citing another case\'s disclosure', async () => {
+    const mine = await referrableCase('I3 fixture — mine', 'Jean Mbeki');
+    const theirs = await referrableCase('I3 fixture — theirs', 'Jean Mbeki');
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
+         VALUES ($1,$2,$3,'test')`,
+        [mine.caseId, mine.providerId, theirs.disclosureId],
+      ),
+      /recorded for a different case/i,
+    );
+  });
+
+  it('rejects a referral of someone the disclosure was not about', async () => {
+    const f = await referrableCase('I3 fixture — wrong person', 'Jean Mbeki');
+    const other = await providerIdByName(db, 'Harriet Soon');
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
+         VALUES ($1,$2,$3,'test')`,
+        [f.caseId, other, f.disclosureId],
+      ),
+      /recorded for a different provider/i,
+    );
+  });
+
+  it('rejects a referral citing a disclosure with no subject recorded', async () => {
+    /*
+     * The shape of a row that predates 0027. Its backfill repairs what it can from the
+     * timeline entry and leaves the rest for the NOT VALID check to report, so rows
+     * like this exist in any database with history.
+     *
+     * Producing one means standing down the three controls that now prevent it — the
+     * derivation trigger, the immutability guard and the NOT VALID check — which is a
+     * fair description of what "predates them" means. All three are restored in
+     * `finally`, because a leaked DISABLE TRIGGER makes every later test in the file
+     * pass for the wrong reason, and did once while this was being written.
+     */
+    const f = await referrableCase('I3 fixture — subjectless', 'Jean Mbeki');
+    try {
+      await db.exec(`
+        ALTER TABLE disclosures DISABLE TRIGGER trg_disclosure_guard;
+        ALTER TABLE disclosures DROP CONSTRAINT disclosures_name_their_provider;
+      `);
+      await db.query(
+        `UPDATE disclosures SET for_provider_id = NULL WHERE id = $1`, [f.disclosureId],
+      );
+    } finally {
+      await db.exec(`
+        ALTER TABLE disclosures
+          ADD CONSTRAINT disclosures_name_their_provider
+            CHECK (for_provider_id IS NOT NULL) NOT VALID;
+        ALTER TABLE disclosures ENABLE TRIGGER trg_disclosure_guard;
+      `);
+    }
+
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
+         VALUES ($1,$2,$3,'test')`,
+        [f.caseId, f.providerId, f.disclosureId],
+      ),
+      /does not record which provider/i,
+    );
+  });
+
+  it('accepts the referral the disclosure was actually given for', async () => {
+    const f = await referrableCase('I3 fixture — happy path', 'Jean Mbeki');
+    const [ref] = await db.query<{ id: string }>(
+      `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
+       VALUES ($1,$2,$3,'test') RETURNING id`,
+      [f.caseId, f.providerId, f.disclosureId],
+    );
+    expect(ref?.id).toBeTruthy();
   });
 });
 
