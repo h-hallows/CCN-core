@@ -95,12 +95,30 @@ describe('§ 10 — a household request is not a referral', () => {
      *
      * Both are asserted: the trigger's message, and separately that no row landed.
      */
-    await expectRejection(
-      () => asClaims(db, household(), (tx) => tx.query(
-        `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
-         VALUES ($1, $2, $3, 'household')`,
-        [caseId, providerId, disclosureId])),
-      /cannot read|row-level security/i);
+    /*
+     * A CONSISTENT TRIPLE, so the policy is what refuses this.
+     *
+     * The first version passed `caseId`, `providerId` and `disclosureId` from three
+     * independent fixture reads, and 0028 refused it for naming a disclosure recorded
+     * for a different provider. A refusal, and a correct one — but not the one this
+     * test is about, and the kind `expectDenied` used to hide.
+     *
+     * So the row is built from one disclosure: its own case, its own provider. Then
+     * every trigger is satisfied and the only thing left to say no is the absence of a
+     * household insert policy on `referrals`, which is § 10 and is the subject here.
+     */
+    const consistent = await one<{ case_id: string; provider_id: string; id: string }>(
+      // And on THIS household's case, so the household can read the disclosure it
+      // cites. Scoped to any case at all and 0028 refused it for being unreadable —
+      // fail-closed working, and still not the refusal § 10 is about.
+      `SELECT d.id, d.case_id, d.for_provider_id AS provider_id
+         FROM disclosures d JOIN cases c ON c.id = d.case_id
+        WHERE d.for_provider_id IS NOT NULL AND c.household_id = $1
+        LIMIT 1`, [householdId]);
+    await expectDenied(() => asClaims(db, household(), (tx) => tx.query(
+      `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
+       VALUES ($1, $2, $3, 'household')`,
+      [consistent.case_id, consistent.provider_id, consistent.id])));
     const [mine] = await db.query<{ n: string }>(
       `SELECT count(*)::text AS n FROM referrals WHERE referred_by = 'household'`);
     expect(mine!.n, 'a household wrote a referral').toBe('0');
