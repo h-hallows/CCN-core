@@ -137,11 +137,15 @@ describe('append-only compliance record', () => {
     const [tl] = await db.query<{ id: string }>(
       `SELECT id FROM timeline_entries WHERE case_id = $1 LIMIT 1`, [caseId],
     );
+    const [prov] = await db.query<{ id: string }>(`SELECT id FROM providers LIMIT 1`);
+    // for_provider_id is supplied so the insert reaches the method check. Without it
+    // 0027's BEFORE INSERT trigger refuses first, and this test would pass on the
+    // wrong refusal.
     await expectRejection(
       () => db.query(
-        `INSERT INTO disclosures (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on)
-         VALUES ($1,$2,'x','y','automated_voicemail',current_date)`,
-        [caseId, tl!.id],
+        `INSERT INTO disclosures (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on, for_provider_id)
+         VALUES ($1,$2,'x','y','automated_voicemail',current_date,$3)`,
+        [caseId, tl!.id, prov!.id],
       ),
       /disclosures_method_live|check constraint/i,
     );

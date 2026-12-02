@@ -38,6 +38,18 @@ export const disclosures = pgTable('disclosures', {
    * within three business days after the referral. A case cannot go active until
    * nurseDisclosureSentOn is set.
    */
+  /**
+   * Migration 0027. The provider the household was told about, set at insert and
+   * immutable thereafter. The disclosure precedes the referral (I3), so the referral
+   * cannot be the place this is recorded — and `nurseDisclosureRequired` is derived
+   * from this provider's type by a trigger, never supplied by the caller.
+   */
+  forProviderId: uuid('for_provider_id').references(() => providers.id),
+  /**
+   * Derived by `derive_nurse_disclosure_required` (migration 0027) from the referred
+   * provider's type. Not settable: a value the caller passes is overwritten, and the
+   * column is outside `disclosure_guard`'s allow-list so it cannot be changed after.
+   */
   nurseDisclosureRequired: boolean('nurse_disclosure_required').notNull().default(false),
   nurseDisclosureSentOn: date('nurse_disclosure_sent_on'),
   nurseDisclosureMethod: text('nurse_disclosure_method'),
@@ -54,6 +66,7 @@ export const disclosures = pgTable('disclosures', {
   writtenStatementDocumentId: uuid('written_statement_document_id'),
 }, (t) => [
   index('disclosures_case_idx').on(t.caseId, t.disclosedAt),
+  index('disclosures_for_provider_idx').on(t.forProviderId),
   check('disclosures_method_live', sql`${t.method} IN ('phone','in_person')`),
 ]);
 

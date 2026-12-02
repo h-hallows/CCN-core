@@ -664,6 +664,16 @@ async function seed(handle: DbHandle): Promise<void> {
     if (sc.referral) {
       const providerId = providerIds.get(sc.referral.provider);
       if (!providerId) throw new Error(`unknown provider ${sc.referral.provider}`);
+      /*
+       * Whether the § 1812.533(b)(4) disclosure applies at all. 0027 derives the flag
+       * in the database from exactly this; the seed has to agree with it, because
+       * recording a nurses'-registry delivery against a companion referral would be a
+       * fabricated statutory record, and leaving one off a nurse referral whose care
+       * has begun would mean the seed could not be written at all.
+       */
+      const refProvider = PROVIDERS.find((p) => p.name === sc.referral!.provider);
+      const nurseReferral = refProvider?.type === 'RN' || refProvider?.type === 'LVN';
+      const careBegun = sc.status === 'active' || sc.status === 'ended';
       const disclosedOn = d(-sc.referral.daysAgo);
       const dueOn = writtenStatementDueOn(disclosedOn);
       const at = new Date(NOW.getTime() - sc.referral.daysAgo * 86_400_000).toISOString();
@@ -681,11 +691,29 @@ async function seed(handle: DbHandle): Promise<void> {
       const [disc] = await q<{ id: string }>(
         `INSERT INTO disclosures
            (case_id, timeline_id, disclosed_to, disclosed_by, method, disclosed_at,
-            written_due_on, written_sent_on, written_method)
-         VALUES ($1,$2,$3,'operator','phone',$4,$5,$6,$7) RETURNING id`,
+            written_due_on, written_sent_on, written_method, for_provider_id,
+            nurse_disclosure_sent_on, nurse_disclosure_method)
+         VALUES ($1,$2,$3,'operator','phone',$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+        /*
+         * `nurse_disclosure_sent_on` tracks the scenario's status, not the provider's
+         * type, and 0027 is why that distinction now matters. The flag is derived from
+         * the provider — every RN and LVN referral here is armed — and
+         * assert_nurse_disclosure refuses `active` while an armed disclosure is
+         * undelivered. § 1812.533(b)(4) requires it BEFORE care begins, so a scenario
+         * whose care has begun must have delivered it, and one still at `referred` has
+         * not yet had to.
+         *
+         * That leaves the Mwangi case (Imelda Santoyo, RN, still `referred`) armed and
+         * undelivered, which is deliberate: the gate added in 0027 has something real
+         * to refuse, and the console's Today screen has a nursing disclosure genuinely
+         * outstanding rather than a fixture that only looks like one.
+         */
         [kase.id, tl!.id, sc.referral.disclosedTo, at, dueOn,
           sc.referral.writtenSent ? dueOn : null,
-          sc.referral.writtenSent ? 'email and post' : null],
+          sc.referral.writtenSent ? 'email and post' : null,
+          providerId,
+          nurseReferral && careBegun ? disclosedOn : null,
+          nurseReferral && careBegun ? 'phone' : null],
       );
       /*
        * The referral and its § 1812.529 log sheet go in together, because

@@ -13,6 +13,15 @@ let db: DbHandle;
 let caseId: string;
 let referralId: string;
 let providerId: string;
+/*
+ * The disclosures the SEED wrote, captured before any test adds one.
+ *
+ * Needed because the fixtures below insert armed, undelivered disclosures of their
+ * own, and a query over the whole table would find one of those and report that the
+ * seed had produced it. Sabotaging the seed's delivery dates left this file green until
+ * the set was pinned — the same shape of green as the block this file replaced.
+ */
+let seedDisclosureIds: string[];
 
 async function one<T>(sql: string, params: unknown[] = []): Promise<T> {
   const [row] = await db.query<T>(sql, params);
@@ -27,6 +36,8 @@ beforeAll(async () => {
   referralId = r.id;
   caseId = r.case_id;
   providerId = r.provider_id;
+  seedDisclosureIds = (await db.query<{ id: string }>(`SELECT id FROM disclosures`))
+    .map((d) => d.id);
 });
 
 describe('§ 1812.527 — the seven-day posting embargo', () => {
@@ -157,28 +168,164 @@ describe('§ 1812.529 — the assignment log is permanent', () => {
 });
 
 describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
-  it('blocks a nursing case from going active until it has gone out', async () => {
-    const d = await one<{ id: string }>(
-      `SELECT id FROM disclosures WHERE case_id = $1 ORDER BY disclosed_at DESC LIMIT 1`,
-      [caseId]);
-    await db.query(`UPDATE disclosures SET nurse_disclosure_required = true WHERE id = $1`, [d.id])
-      .catch(() => undefined);
-    // The guard makes that column immutable, so set it the only way it can be set.
-    await db.query(
-      `UPDATE cases SET status = 'paused' WHERE id = $1`, [caseId]);
-    const live = await one<{ nurse_disclosure_required: boolean }>(
-      `SELECT nurse_disclosure_required FROM disclosures WHERE id = $1`, [d.id]);
+  /*
+   * This block used to be unable to fail. It read the newest disclosure on the case,
+   * tried to UPDATE the flag on (which disclosure_guard refuses), and then wrapped the
+   * assertion in `if (live.nurse_disclosure_required)` — a condition that was false for
+   * every row in the database, because nothing in the system had ever set that column.
+   * Two `.catch(() => undefined)` calls swallowed the rest. The suite was green and the
+   * gate had never fired.
+   *
+   * Migration 0027 derives the flag from the referred provider's type at insert, so
+   * the fixture below can arm a disclosure the way the product does: by naming a nurse.
+   */
+  async function armedCase(): Promise<{ caseId: string; disclosureId: string }> {
+    const h = await one<{ id: string }>(
+      // A physician of record: I11 refuses a skilled case reaching `referred` without
+      // one, and this fixture's subject is the nurse gate, not that one.
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area,
+                              physician_name)
+       VALUES ('Gate fixture', 'Fixture DM', 'Daughter', 'Brentwood', 'Dr Fixture') RETURNING id`);
+    const c = await one<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'skilled_nursing', 'routine', 'referred') RETURNING id`,
+      [h.id]);
+    const rn = await one<{ id: string }>(
+      `SELECT id FROM providers WHERE type = 'RN' AND status = 'active' LIMIT 1`);
+    const tl = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture disclosure', $2) RETURNING id`,
+      [c.id, rn.id]);
+    const d = await one<{ id: string; nurse_disclosure_required: boolean }>(
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3)
+       RETURNING id, nurse_disclosure_required`,
+      [c.id, tl.id, rn.id]);
+    // The derivation, asserted rather than assumed. Nothing passed the flag.
+    expect(d.nurse_disclosure_required).toBe(true);
+    return { caseId: c.id, disclosureId: d.id };
+  }
 
-    if (live.nurse_disclosure_required) {
-      await expectRejection(
-        () => db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [caseId]),
-        /not yet delivered/i);
-    }
-    await db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [caseId]).catch(() => undefined);
+  it('arms itself from the referred provider, with nobody setting the flag', async () => {
+    await armedCase();
+  });
+
+  it('leaves a non-nursing referral unarmed', async () => {
+    const h = await one<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area)
+       VALUES ('Unarmed fixture', 'Fixture DM', 'Son', 'Brentwood') RETURNING id`);
+    const c = await one<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'companion', 'routine', 'referred') RETURNING id`, [h.id]);
+    const comp = await one<{ id: string }>(
+      `SELECT id FROM providers WHERE type = 'companion' LIMIT 1`);
+    const tl = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture disclosure', $2) RETURNING id`,
+      [c.id, comp.id]);
+    const d = await one<{ nurse_disclosure_required: boolean }>(
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3)
+       RETURNING nurse_disclosure_required`,
+      [c.id, tl.id, comp.id]);
+    expect(d.nurse_disclosure_required).toBe(false);
+  });
+
+  it('refuses the flag a caller supplies and derives it instead', async () => {
+    const h = await one<{ id: string }>(
+      // A physician of record: I11 refuses a skilled case reaching `referred` without
+      // one, and this fixture's subject is the nurse gate, not that one.
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area,
+                              physician_name)
+       VALUES ('Supplied-flag fixture', 'Fixture DM', 'Spouse', 'Brentwood', 'Dr Fixture') RETURNING id`);
+    const c = await one<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'skilled_nursing', 'routine', 'referred') RETURNING id`,
+      [h.id]);
+    const rn = await one<{ id: string }>(
+      `SELECT id FROM providers WHERE type = 'RN' LIMIT 1`);
+    const tl = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture disclosure', $2) RETURNING id`,
+      [c.id, rn.id]);
+    // A caller asserting false over a nurse. The trigger overwrites it: the point of
+    // deriving is that the gate does not depend on the insert remembering.
+    const d = await one<{ nurse_disclosure_required: boolean }>(
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id, nurse_disclosure_required)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3, false)
+       RETURNING nurse_disclosure_required`,
+      [c.id, tl.id, rn.id]);
+    expect(d.nurse_disclosure_required).toBe(true);
+  });
+
+  it('refuses a disclosure that does not name the provider it is about', async () => {
+    const h = await one<{ id: string }>(
+      // A physician of record: I11 refuses a skilled case reaching `referred` without
+      // one, and this fixture's subject is the nurse gate, not that one.
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area,
+                              physician_name)
+       VALUES ('Nameless fixture', 'Fixture DM', 'Niece', 'Brentwood', 'Dr Fixture') RETURNING id`);
+    const c = await one<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'skilled_nursing', 'routine', 'referred') RETURNING id`,
+      [h.id]);
+    const tl = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body)
+       VALUES ($1, 'disclosure', 'operator', 'fixture disclosure') RETURNING id`, [c.id]);
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO disclosures
+           (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on)
+         VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3)`,
+        [c.id, tl.id]),
+      /must name the provider/i);
+  });
+
+  it('blocks a nursing case from going active until it has gone out', async () => {
+    const { caseId: armed, disclosureId } = await armedCase();
+
+    await expectRejection(
+      () => db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [armed]),
+      /not yet delivered/i);
+
+    await db.query(
+      `UPDATE disclosures SET nurse_disclosure_sent_on = current_date,
+                              nurse_disclosure_method = 'phone'
+        WHERE id = $1`, [disclosureId]);
+
+    await db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [armed]);
+    const after = await one<{ status: string }>(
+      `SELECT status FROM cases WHERE id = $1`, [armed]);
+    expect(after.status).toBe('active');
+  });
+
+  it('has an armed, undelivered nursing disclosure in the seed for it to refuse', async () => {
+    const [row] = await db.query<{ id: string; status: string }>(
+      `SELECT c.id, c.status FROM disclosures d
+         JOIN cases c ON c.id = d.case_id
+        WHERE d.id = ANY($1::uuid[])
+          AND d.nurse_disclosure_required AND d.nurse_disclosure_sent_on IS NULL
+        LIMIT 1`, [seedDisclosureIds]);
+    // Without one, the gate is armed against nothing and the next person to read a
+    // green suite learns nothing from it.
+    expect(row, 'the seed must leave one nursing disclosure outstanding').toBeTruthy();
+    await expectRejection(
+      () => db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [row!.id]),
+      /not yet delivered/i);
   });
 
   it('the delivery date is settable once and then immutable', async () => {
-    const d = await one<{ id: string }>(`SELECT id FROM disclosures LIMIT 1`);
+    // Scoped to a row that has not had one recorded. `LIMIT 1` over the whole table
+    // picked an arbitrary row, which was fine while nothing else in the file wrote a
+    // delivery date and silently wrong the moment something did.
+    const d = await one<{ id: string }>(
+      `SELECT id FROM disclosures WHERE nurse_disclosure_sent_on IS NULL LIMIT 1`);
     await db.query(
       `UPDATE disclosures SET nurse_disclosure_sent_on = current_date WHERE id = $1`, [d.id]);
     await expectRejection(
@@ -188,7 +335,8 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
   });
 
   it('the requirement flag itself cannot be flipped off after the fact', async () => {
-    const d = await one<{ id: string }>(`SELECT id FROM disclosures LIMIT 1`);
+    const d = await one<{ id: string }>(
+      `SELECT id FROM disclosures WHERE nurse_disclosure_required LIMIT 1`);
     await expectRejection(
       () => db.query(
         `UPDATE disclosures SET nurse_disclosure_required = NOT nurse_disclosure_required

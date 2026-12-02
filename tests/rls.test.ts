@@ -95,9 +95,13 @@ describe('§ 10 — a household request is not a referral', () => {
       // Explicit VALUES, not INSERT..SELECT: a select the policy filters to nothing
       // would insert nothing and succeed, passing this test for the wrong reason.
       tx.query(
-        `INSERT INTO disclosures (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on)
-         VALUES ($1, $2, 'me', 'me', 'phone', current_date)`,
-        [caseId, timelineId],
+        // for_provider_id supplied for the reason invariants.test.ts gives: 0027's
+        // BEFORE INSERT trigger runs before the WITH CHECK policy, so an insert
+        // missing it would be refused by the trigger and this test would read a
+        // derivation failure as an RLS denial.
+        `INSERT INTO disclosures (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on, for_provider_id)
+         VALUES ($1, $2, 'me', 'me', 'phone', current_date, $3)`,
+        [caseId, timelineId, providerId],
       )));
   });
 
