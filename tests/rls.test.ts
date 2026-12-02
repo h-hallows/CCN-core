@@ -6,8 +6,12 @@
  * are handed usually owns everything — so without FORCE the whole matrix would be
  * present, inert, and every assertion below would pass for the wrong reason.
  */
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
-import type { DbHandle } from '../src/db/client';
+import type { DbHandle, Tx } from '../src/db/client';
+import { operatorClaims, withRole } from '../src/db/withRole';
 import {
   asClaims, expectDenied, expectRejection, insertReferral, seededDb,
 } from '../src/testing/db';
@@ -1229,5 +1233,327 @@ describe('0020 — partner_self()', () => {
       { ccn_role: 'household', ccn_household_id: householdId, ccn_user_id: userId },
       (tx) => tx.query(`SELECT * FROM partner_self()`));
     expect(asHousehold).toEqual([]);
+  });
+});
+
+/**
+ * `withRole`, and what T08 turned out to be about.
+ *
+ * The premise was that the connection sets `request.jwt.claims` as a libpq startup
+ * option, so `is_operator()` is true for the life of every connection and
+ * `operator_all FOR ALL` covers every table — and that inverting that default would make
+ * the four-role matrix engage.
+ *
+ * It would not. The first test written for it, "reads nothing with no claim at all",
+ * returned a row, and the reason is one level below the claim: **the role both
+ * applications connect as bypasses row-level security outright.** On the embedded PGlite
+ * it is `postgres`, `rolsuper = true`. On the deployed Supabase database it is
+ * `postgres`, `rolsuper = false` and `rolbypassrls = true`. A role with either exemption
+ * is not subject to any policy on any table, FORCEd or not, claim or no claim.
+ *
+ * So `FORCE ROW LEVEL SECURITY` on all forty tables, the four-role matrix, `is_operator`,
+ * `current_household` — the entire § 4 apparatus — does not apply to the connection the
+ * console makes, and inverting the claim would have changed nothing while looking like a
+ * fix. The one thing that makes any of it bite is `SET LOCAL ROLE ccn_app`, which drops
+ * to a role with neither exemption. That is why every test in this file works, and it is
+ * the only reason.
+ *
+ * What follows from that, in order of how much it matters:
+ *
+ *  1. EXT's portal paths go through `asPortalUser`, which does drop the role. Those are
+ *     genuinely protected by the policies.
+ *  2. Everything else — the console, and EXT's intake writes until T09 — runs with RLS
+ *     bypassed. Not "with a permissive policy": bypassed.
+ *  3. The fix is an application role that does not bypass, which is infrastructure
+ *     rather than a migration: a Postgres role, its GRANTs, and a different
+ *     `DATABASE_URL`. `ccn_app` as it stands cannot be it — the console writes to tables
+ *     it has no GRANT on, `sessions` among them. Recorded in V1-REVIEW § 3 and NEXT.md.
+ *
+ * The tests below are the control that was missing: they assert that the role this file
+ * asserts its matrix under is one the matrix can actually constrain, and they enumerate
+ * every bypassing role so that a fourth one arriving is a test failure rather than a
+ * discovery.
+ */
+describe('row-level security applies to the role it is asserted under', () => {
+  it('the role withRole drops to does not bypass row-level security', async () => {
+    /*
+     * The load-bearing assertion for all ninety tests above. If `ccn_app` ever gained
+     * BYPASSRLS or SUPERUSER, or `SET LOCAL ROLE` silently failed, every policy
+     * assertion in this file would pass while enforcing nothing — and nothing in it
+     * would say so.
+     */
+    const [role] = await withRole(db, 'ccn_app', null, (tx) =>
+      tx.query<{ current_user: string; rolsuper: boolean; rolbypassrls: boolean }>(
+        `SELECT current_user, r.rolsuper, r.rolbypassrls
+           FROM pg_roles r WHERE r.rolname = current_user`));
+    expect(role!.current_user).toBe('ccn_app');
+    expect(role!.rolsuper, 'ccn_app is a superuser; the policy matrix is inert').toBe(false);
+    expect(role!.rolbypassrls, 'ccn_app bypasses RLS; the policy matrix is inert')
+      .toBe(false);
+  });
+
+  it('refuses rows to ccn_app with no claim, which is the matrix working', async () => {
+    const seen = await withRole(db, 'ccn_app', null, (tx) =>
+      tx.query(`SELECT id FROM households LIMIT 1`));
+    expect(seen).toEqual([]);
+  });
+
+  it('enumerates every role that is exempt, so a fourth is a failure not a discovery', async () => {
+    /*
+     * `postgres` is the connection role on both engines and is exempt on both — by
+     * SUPERUSER on PGlite, by BYPASSRLS on Supabase. That is the finding this block
+     * records rather than fixes; fixing it means a different DATABASE_URL.
+     *
+     * Supabase ships `supabase_admin`, `supabase_auth_admin` and others that are
+     * legitimately exempt and are not roles this application connects as. The list is
+     * therefore "what we have seen", and an unexpected name failing here is the point.
+     */
+    const EXEMPT = ['postgres'];
+    const rows = await db.query<{ rolname: string }>(
+      `SELECT rolname FROM pg_roles
+        WHERE (rolsuper OR rolbypassrls)
+          AND rolname NOT LIKE 'pg\\_%'
+          AND rolname NOT LIKE 'supabase%'
+        ORDER BY rolname`);
+    expect(rows.map((r) => r.rolname)).toEqual(EXEMPT);
+  });
+
+  it('the connection the application makes is one of the exempt ones, today', async () => {
+    /*
+     * Stated as a fact rather than as an aspiration, because writing the aspiration
+     * would leave this suite permanently red and a permanently red suite is read as
+     * noise. It goes red the day the application is given a role that is subject to the
+     * policies — which is the day to delete this test and write the opposite one.
+     */
+    const [role] = await db.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
+      `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`);
+    expect(
+      role!.rolsuper || role!.rolbypassrls,
+      'the application now connects as a role the policies constrain — delete this test '
+      + 'and assert that a claimless read returns nothing instead',
+    ).toBe(true);
+  });
+});
+
+describe('withRole', () => {
+  it('reads with the operator claim, under the connection role', async () => {
+    // The operator is not a Postgres role: `is_operator()` reads the claim, and the
+    // console writes to tables ccn_app has no GRANT on, `sessions` among them. So the
+    // claim is the lever and the role is left alone — which today means RLS is bypassed
+    // anyway. See the block above.
+    const seen = await withRole(db, 'operator', operatorClaims(), (tx) =>
+      tx.query(`SELECT id FROM households LIMIT 1`));
+    expect(seen).toHaveLength(1);
+  });
+
+  it('does not leak the role into the next transaction on the same connection', async () => {
+    /*
+     * `SET LOCAL ROLE` and `set_config(..., true)` are transaction-scoped, which is the
+     * entire difference between this and the bare `SET` that
+     * `UNSAFE_claimsSettingPersistsOnPool` emits. A leaked operator claim turns the next
+     * household into an operator and makes every policy assertion after it pass — the
+     * failure that is invisible because everything works.
+     */
+    await withRole(db, 'ccn_app', { ccn_role: 'operator' }, (tx) => tx.query(`SELECT 1`));
+
+    const [after] = await db.query<{ role: string }>(`SELECT current_user AS role`);
+    expect(after!.role).not.toBe('ccn_app');
+    const [direct] = await db.query(`SELECT id FROM households LIMIT 1`);
+    expect(direct, 'the connection lost its own access').toBeTruthy();
+  });
+
+  it('does not leak a claim into the next transaction either', async () => {
+    /*
+     * Read off the CONNECTION afterwards, not through another `withRole`.
+     *
+     * The first version of this set a household claim and then did a claimless
+     * `withRole` read, expecting no rows — and stayed green when `set_config` was
+     * sabotaged from transaction-scoped to session-scoped, because the second call sets
+     * the claim to '' itself and so overwrites exactly the leak it was looking for. The
+     * leak is only visible from outside any transaction that sets a claim.
+     */
+    const household = await one<{ id: string }>(`SELECT id FROM households LIMIT 1`);
+    const before = await one<{ claims: string | null }>(
+      `SELECT nullif(current_setting('request.jwt.claims', true), '') AS claims`);
+
+    await withRole(db, 'ccn_app',
+      { ccn_role: 'household', ccn_household_id: household.id, ccn_user_id: userId },
+      (tx) => tx.query(`SELECT id FROM households`));
+
+    const after = await one<{ claims: string | null }>(
+      `SELECT nullif(current_setting('request.jwt.claims', true), '') AS claims`);
+    expect(after.claims, "a household's claim outlived its transaction")
+      .toBe(before.claims);
+    expect(after.claims ?? '').not.toContain('household');
+  });
+
+  it('is the only path to a claim outside client.ts', async () => {
+    /*
+     * A source rule, because the hazard is an import rather than a behaviour. A bare
+     * `SET request.jwt.claims` anywhere else outlives the request on a pool, and the
+     * failure it produces — the next caller inheriting someone else's claim — cannot be
+     * caught by a test of the caller that did it.
+     *
+     * Comments are stripped first. The note above UNSAFE_claimsSettingPersistsOnPool
+     * quotes the thing it forbids, and a scan over raw source reads the explanation as
+     * the violation. That has now happened six times in this project.
+     */
+    const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src');
+    const offenders: string[] = [];
+    const visit = (at: string): void => {
+      for (const entry of readdirSync(at, { withFileTypes: true })) {
+        const full = join(at, entry.name);
+        if (entry.isDirectory()) { visit(full); continue; }
+        if (!entry.name.endsWith('.ts')) continue;
+        if (full.endsWith(join('db', 'client.ts'))) continue;   // the one legitimate caller
+        const code = readFileSync(full, 'utf8')
+          .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+        if (/SET\s+request\.jwt\.claims/i.test(code)
+            || /UNSAFE_claimsSettingPersistsOnPool/.test(code)) {
+          offenders.push(full.slice(dir.length + 1));
+        }
+      }
+    };
+    visit(dir);
+    expect(offenders, `a bare SET of the claim outside client.ts: ${offenders.join(', ')}`)
+      .toEqual([]);
+  });
+});
+
+/**
+ * The public front door, which until migration 0032 ran as the table owner.
+ *
+ * `recordInquiry`, `recordApplication` and `recordPartnerReferral` in EXT are the three
+ * writes an unauthenticated person on the public internet can reach. Every portal path
+ * in that application drops to `ccn_app`; those three did not, so the least trusted
+ * caller in the system ran with the most privilege in it — and could not do otherwise,
+ * because no policy permitted an anonymous insert.
+ *
+ * A claimless caller is the front door: `current_role_name()` is NULL for somebody who
+ * has signed in to nothing. These assert what that caller may do and, at greater length,
+ * what it may not.
+ */
+describe('the public front door', () => {
+  const anon = <T>(fn: (tx: Tx) => Promise<T>): Promise<T> =>
+    withRole(db, 'ccn_app', null, fn);
+
+  it('records an enquiry', async () => {
+    const inserted = await anon((tx) => tx.query(
+      `INSERT INTO inquiries (name, phone, care_type, area, urgency, message)
+       VALUES ('Front Door', '(310) 555-0001', 'companion', 'Brentwood', 'routine', 'hello')`,
+    ));
+    expect(inserted).toEqual([]);
+  });
+
+  it('records a provider application', async () => {
+    const inserted = await anon((tx) => tx.query(
+      `INSERT INTO provider_applications (full_name, phone, email, type)
+       VALUES ('Front Door Applicant', '(310) 555-0002', 'a@example.com', 'CNA')`,
+    ));
+    expect(inserted).toEqual([]);
+  });
+
+  it('cannot read back a single enquiry, including its own', async () => {
+    /*
+     * Insert without select is the control, not an oversight. A caller who can read the
+     * table can ask whether a phone number or an address is already in it, which is a
+     * question about a household the front door has no business answering. Both
+     * applications generate the reference id themselves rather than using
+     * `INSERT ... RETURNING`, which is why they can live without it.
+     */
+    const seen = await anon((tx) => tx.query(`SELECT id FROM inquiries`));
+    expect(seen).toEqual([]);
+    const apps = await anon((tx) => tx.query(`SELECT id FROM provider_applications`));
+    expect(apps).toEqual([]);
+  });
+
+  it('cannot mark an enquiry handled, which would take it out of the queue', async () => {
+    // The hole 0014 found in the partner policy. `inquiries_unhandled` is the operator's
+    // queue, and a forged `handled_at` is a submission that arrives pre-dismissed.
+    await expectRejection(
+      () => anon((tx) => tx.query(
+        `INSERT INTO inquiries (name, phone, care_type, area, urgency, handled_at, handled_by)
+         VALUES ('Pre-handled', '(310) 555-0003', 'companion', 'Brentwood', 'routine',
+                 now(), 'nobody')`,
+      )),
+      /row-level security|new row violates/i,
+    );
+  });
+
+  it('cannot attach an enquiry to a household', async () => {
+    const household = await one<{ id: string }>(`SELECT id FROM households LIMIT 1`);
+    await expectRejection(
+      () => anon((tx) => tx.query(
+        `INSERT INTO inquiries (name, phone, care_type, area, urgency, household_id)
+         VALUES ('Pre-attached', '(310) 555-0004', 'companion', 'Brentwood', 'routine', $1)`,
+        [household.id],
+      )),
+      /row-level security|new row violates/i,
+    );
+  });
+
+  it('cannot attribute an enquiry to a partner', async () => {
+    // Attribution decides who may read the outcome later, so an anonymous caller naming
+    // a partner would be claiming another organisation's referrals.
+    const partner = await one<{ id: string }>(`SELECT id FROM referral_partners LIMIT 1`);
+    await expectRejection(
+      () => anon((tx) => tx.query(
+        `INSERT INTO inquiries (name, phone, care_type, area, urgency, partner_id)
+         VALUES ('Mis-attributed', '(310) 555-0005', 'companion', 'Brentwood', 'routine', $1)`,
+        [partner.id],
+      )),
+      /row-level security|new row violates/i,
+    );
+  });
+
+  it('cannot add itself to the roster through an application', async () => {
+    const provider = await one<{ id: string }>(`SELECT id FROM providers LIMIT 1`);
+    await expectRejection(
+      () => anon((tx) => tx.query(
+        `INSERT INTO provider_applications (full_name, phone, type, provider_id)
+         VALUES ('Self-onboarding', '(310) 555-0006', 'CNA', $1)`,
+        [provider.id],
+      )),
+      /row-level security|new row violates/i,
+    );
+  });
+
+  it('cannot touch a household, a case or a provider with any crafted payload', async () => {
+    /*
+     * The assertion T09 asks for. The front door's whole design is that no public path
+     * creates a live record — the operator converts from the console — and that posture
+     * was convention plus a static import test until 0032 gave the path a role.
+     */
+    for (const table of ['households', 'cases', 'providers', 'referrals', 'disclosures',
+      'timeline_entries', 'credentials', 'published_shortlists']) {
+      const seen = await anon((tx) => tx.query(`SELECT 1 FROM "${table}" LIMIT 1`));
+      expect(seen, `the front door can read ${table}`).toEqual([]);
+    }
+    await expectRejection(
+      () => anon((tx) => tx.query(
+        `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area)
+         VALUES ('Forged', 'Forged', 'Self', 'Brentwood')`)),
+      /row-level security|new row violates|permission denied/i,
+    );
+    /*
+     * An UPDATE is not refused — it changes nothing, which is the same outcome by a
+     * different mechanism and worth asserting as what it is. RLS filters the rows away
+     * before the SET applies, and a statement that matches none succeeds. The first
+     * version of this expected a rejection and failed for that reason, which is the
+     * right way round: the test was wrong about the mechanism, not the database.
+     */
+    const blocked = async (): Promise<string> => {
+      const [row] = await db.query<{ n: string }>(
+        `SELECT count(*)::text AS n FROM providers WHERE status = 'do_not_refer'`);
+      return row!.n;
+    };
+    // Against a baseline, not against zero: the seed marks one provider do_not_refer on
+    // purpose, and a test that assumed none would have failed for the wrong reason.
+    const before = await blocked();
+    const changed = await anon((tx) => tx.query(
+      `UPDATE providers SET status = 'do_not_refer' WHERE id IS NOT NULL RETURNING id`));
+    expect(changed, 'the front door changed a provider row').toEqual([]);
+    expect(await blocked(), 'a provider was marked do_not_refer by the front door')
+      .toBe(before);
   });
 });

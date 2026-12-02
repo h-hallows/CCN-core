@@ -51,4 +51,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0029_chapter_7_follows_the_nurse.sql',
   '0030_an_ineligible_provider_cannot_reach_a_bench.sql',
   '0031_truncate_is_a_deletion.sql',
+  '0032_the_front_door_is_not_the_owner.sql',
 ];

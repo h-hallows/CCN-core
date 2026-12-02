@@ -146,6 +146,45 @@ are a defence against the ordinary mistake — the migration written in a hurry,
 cleanup script, the `TRUNCATE ... CASCADE` aimed at something else — and TRUNCATE was
 the largest hole left in that.
 
+## I16 — row-level security does not apply to the role either application connects as
+
+**This is a finding, not a guarantee.** It is written here because it changes how every
+row of the table above should be read.
+
+Both applications connect as `postgres`. On the embedded PGlite that role is a superuser;
+on the deployed Supabase database it is `rolsuper = false, rolbypassrls = true`. Either
+exemption means **no policy on any table applies to that connection**, FORCEd or not,
+claim or no claim. So `FORCE ROW LEVEL SECURITY` on all forty tables, the four-role
+matrix in migration 0003, `is_operator()`, `current_household()` — the entire § 4
+apparatus — does not constrain the console's connection, and did not constrain the public
+site's intake writes until migration 0032.
+
+The one thing that makes any of it bite is `SET LOCAL ROLE ccn_app`, which drops to a role
+with neither exemption. That is why `tests/rls.test.ts` means anything, and it is the only
+reason. `tests/rls.test.ts` now asserts that `ccn_app` is not exempt, enumerates every
+role that is, and records that the application's own connection is one of them — so the
+day that stops being true, the test that says so goes red and is replaced by its opposite.
+
+What is actually protected today:
+
+| Path | Protected by policy? |
+|---|---|
+| EXT portal reads and writes (`asPortalUser`) | **Yes.** Drops to `ccn_app`. |
+| EXT intake writes (`withRole(..., 'ccn_app', null, …)`, migration 0032) | **Yes.** |
+| EXT rate limiter and operator notifications | No. Deliberate; see their call sites. |
+| REG, everywhere | **No.** 112 call sites on the owner's handle. |
+
+The fix is an application role that does not bypass, which is infrastructure rather than a
+migration: a Postgres role, its GRANTs, and a different `DATABASE_URL`. `ccn_app` as it
+stands cannot be it — the console writes to tables it has no GRANT on, `sessions` among
+them, and this file forbids adding `DELETE` grants to it. Doing it properly means a third
+role between the two, and it needs to be verified against the live console rather than
+inferred. `withRole()` in `src/db/withRole.ts` is the tool it will be built from.
+
+Until then: **the console's authorization is its own code, not the database's.**
+`requireOperator()` is the control, and the policy matrix behind it is defence in depth
+that is currently switched off for that connection.
+
 ## Rules for contributors
 
 1. Read this file before opening a PR. The PR template asks you to confirm each invariant.

@@ -71,7 +71,20 @@ export interface Claims {
 
 export const OPERATOR_CLAIMS: Claims = { ccn_role: 'operator' };
 
-export function claimsSetting(claims: Claims): string {
+/**
+ * A BARE `SET`, WHICH ON A POOL OUTLIVES THE REQUEST.
+ *
+ * This was exported as `claimsSetting`, which read like the ordinary way to set a claim.
+ * It is not: `SET` without `LOCAL` lasts for the life of the connection, so a claim set
+ * this way reaches whatever runs next on it — and a leaked operator claim turns the next
+ * household into an operator and makes every policy assertion after it pass.
+ *
+ * Renamed rather than deleted because the one legitimate caller is below: the embedded
+ * PGlite handle has a single connection with nothing else on it, and no startup options
+ * to pass instead. `withRole()` in ./withRole.ts is the documented path for everything
+ * else, and `tests/rls.test.ts` asserts that nothing but this file reaches for this.
+ */
+export function UNSAFE_claimsSettingPersistsOnPool(claims: Claims): string {
   return `SET request.jwt.claims = '${JSON.stringify(claims).replace(/'/g, "''")}'`;
 }
 
@@ -142,7 +155,9 @@ async function connectPostgres(connectionString: string): Promise<DbHandle> {
 async function connectPglite(dataDir: string | undefined): Promise<DbHandle> {
   const { PGlite } = await import('@electric-sql/pglite');
   const client = dataDir ? new PGlite(dataDir) : new PGlite();
-  await client.exec(`${OPERATOR_SETTING}; ${claimsSetting(OPERATOR_CLAIMS)};`);
+  await client.exec(
+    `${OPERATOR_SETTING}; ${UNSAFE_claimsSettingPersistsOnPool(OPERATOR_CLAIMS)};`,
+  );
   return {
     db: drizzlePglite(client, { schema }),
     exec: (sql) => client.exec(sql).then(() => undefined),
