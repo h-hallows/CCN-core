@@ -86,12 +86,24 @@ const provider = () => ({
 
 describe('§ 10 — a household request is not a referral', () => {
   it('household role: INSERT INTO referrals is denied', async () => {
-    await expectDenied(() => asClaims(db, household(), (tx) =>
-      tx.query(
+    /*
+     * Refused by 0028's trigger, not by a policy, and the distinction is the point.
+     * `expectDenied` used to catch any throw, so this read as the § 4 matrix holding.
+     * What actually happens is that the household cannot READ the disclosure it cites,
+     * so `assert_disclosure_matches_referral` fails closed on it — which is a refusal,
+     * and a stronger one, but not the one the test's name implies.
+     *
+     * Both are asserted: the trigger's message, and separately that no row landed.
+     */
+    await expectRejection(
+      () => asClaims(db, household(), (tx) => tx.query(
         `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
          VALUES ($1, $2, $3, 'household')`,
-        [caseId, providerId, disclosureId],
-      )));
+        [caseId, providerId, disclosureId])),
+      /cannot read|row-level security/i);
+    const [mine] = await db.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM referrals WHERE referred_by = 'household'`);
+    expect(mine!.n, 'a household wrote a referral').toBe('0');
   });
 
   it('household role: INSERT INTO disclosures is denied', async () => {
@@ -346,15 +358,23 @@ describe('§ 6.4 — the column rules row-level security cannot express', () => 
   });
 
   it('a provider cannot change their own referral status — that is the registry\'s lever', async () => {
-    await expectDenied(() => asClaims(db, provider(), (tx) =>
+    /*
+  * The COLUMN GUARD refuses this, not a policy — which is what this describe block's
+  * title says and what `expectDenied` could not distinguish. Row-level security decides
+  * rows; "this role may change these columns and no others" is a trigger, and naming it
+  * is the difference between asserting the control and asserting that something threw.
+  */
+    await expectRejection(() => asClaims(db, provider(), (tx) =>
       // A value that differs from the current one: the guard compares old against new,
       // so setting a field to what it already holds is correctly a no-op.
-      tx.query(`UPDATE providers SET status = 'do_not_refer' WHERE id = $1`, [providerId])));
+      tx.query(`UPDATE providers SET status = 'do_not_refer' WHERE id = $1`, [providerId])),
+      /a referred provider may change their stated rate/i);
   });
 
   it('a provider cannot widen their own service area', async () => {
-    await expectDenied(() => asClaims(db, provider(), (tx) =>
-      tx.query(`UPDATE providers SET areas = ARRAY['Everywhere'] WHERE id = $1`, [providerId])));
+    await expectRejection(() => asClaims(db, provider(), (tx) =>
+      tx.query(`UPDATE providers SET areas = ARRAY['Everywhere'] WHERE id = $1`, [providerId])),
+      /a referred provider may change their stated rate/i);
   });
 
   it('a household may edit the profile that travels to a substitute', async () => {
@@ -367,10 +387,14 @@ describe('§ 6.4 — the column rules row-level security cannot express', () => 
   });
 
   it('a household cannot rewrite the terms, or the needs profile it stated at intake', async () => {
-    await expectDenied(() => asClaims(db, household(), (tx) =>
-      tx.query(`UPDATE cases SET fee_pct = 0 WHERE id = $1`, [caseId])));
-    await expectDenied(() => asClaims(db, household(), (tx) =>
-      tx.query(`UPDATE cases SET needs_profile = 'rewritten' WHERE id = $1`, [caseId])));
+    // `cases_household_update_guard` (0013), again a trigger rather than a policy: the
+    // household DOES have UPDATE on its own case, for one column.
+    await expectRejection(() => asClaims(db, household(), (tx) =>
+      tx.query(`UPDATE cases SET fee_pct = 0 WHERE id = $1`, [caseId])),
+      /may edit its household profile and nothing else/i);
+    await expectRejection(() => asClaims(db, household(), (tx) =>
+      tx.query(`UPDATE cases SET needs_profile = 'rewritten' WHERE id = $1`, [caseId])),
+      /may edit its household profile and nothing else/i);
   });
 });
 
@@ -496,9 +520,11 @@ describe('W7 — what the client portal may read', () => {
   });
 
   it('I7 holds: the use restriction is still the only value the check allows', async () => {
-    await expectDenied(() => db.query(
+    // A CHECK constraint, which is what the test's own name says ("the check allows").
+    await expectRejection(() => db.query(
       `INSERT INTO referral_feedback (referral_id, use_restriction)
-       VALUES ($1, 'performance_review')`, [ownReferralId]));
+       VALUES ($1, 'performance_review')`, [ownReferralId]),
+      /referral_feedback_use_restriction_check|check constraint/i);
   });
 });
 
@@ -740,9 +766,13 @@ describe('W8 — the provider states their own bio', () => {
   });
 
   it('a provider still may not write the operator\'s notes about them', async () => {
-    await expectDenied(() => asClaims(db, provider(), (tx) =>
+    // The column guard's allow-list, which names the six fields a provider may change.
+    // `notes` is the operator's own record about them and is not one of them — refused
+    // by the trigger, not by the policy that lets a provider update their own row at all.
+    await expectRejection(() => asClaims(db, provider(), (tx) =>
       tx.query(`UPDATE providers SET notes = 'say something nice' WHERE id = $1`,
-        [providerId])));
+        [providerId])),
+      /a referred provider may change their stated rate/i);
   });
 
   it('nobody else may write it', async () => {
@@ -953,10 +983,15 @@ describe('W9 — a provider reads back what they wrote, and nothing else', () =>
   });
 
   it('still cannot change or delete one — the table is append-only for everyone', async () => {
-    await expectDenied(() => db.query(
-      `UPDATE timeline_entries SET body = 'rewritten' WHERE id = $1`, [noteId]));
-    await expectDenied(() => db.query(
-      `DELETE FROM timeline_entries WHERE id = $1`, [noteId]));
+    // `deny_mutation`, and the message names the operation and the table. "For
+    // everyone" is the claim, and a policy refusal would be role-specific — so reading
+    // the append-only message is part of the assertion rather than beside it.
+    await expectRejection(() => db.query(
+      `UPDATE timeline_entries SET body = 'rewritten' WHERE id = $1`, [noteId]),
+      /append-only: UPDATE on timeline_entries/);
+    await expectRejection(() => db.query(
+      `DELETE FROM timeline_entries WHERE id = $1`, [noteId]),
+      /append-only: DELETE on timeline_entries/);
   });
 });
 
@@ -1096,9 +1131,12 @@ describe('W11 — a partner sees their own referrals, within consent', () => {
   });
 
   it('an invite for a partner must name one', async () => {
-    await expectDenied(() => db.query(
+    // `portal_invite_names_its_subject`, a CHECK. The operator is allowed to insert
+    // invites, so no policy was ever going to refuse this one.
+    await expectRejection(() => db.query(
       `INSERT INTO portal_invites (email, role, token_hash, issued_by, expires_at)
-       VALUES ('x@example.com', 'partner', 'hash-w11', 'operator', now() + interval '1 day')`));
+       VALUES ('x@example.com', 'partner', 'hash-w11', 'operator', now() + interval '1 day')`),
+      /portal_invite_names_its_subject|check constraint/i);
   });
 });
 
@@ -1215,23 +1253,101 @@ describe('0014 — records that said they were permanent now are', () => {
     expect(after.published).toBe(false);
   });
 
+  /*
+   * THIS TEST USED TO ASSERT THE OPPOSITE OF ITS OWN TITLE.
+   *
+   * "Cannot be backdated", and it inserted `posted_at = now() + interval '2 days'` —
+   * forward-dated, with `effective_from` thirty days out, which 0014's trigger refuses
+   * and which gives the nurse more notice rather than less. Backdating was the hole, it
+   * was never tested, and `expectDenied` swallowing any throw meant the refusal it did
+   * get was never read either.
+   *
+   * 0035 derives `posted_at := now()`, so a backdated posting is no longer bounded, it
+   * is impossible — the caller's value is discarded and the 0004 CHECK then does its
+   * arithmetic against a moment nobody chose.
+   */
   it('a fee schedule cannot be backdated into its own notice period', async () => {
-    await expectDenied(() => db.query(
+    // The real hole: posted ten days ago, effective today. Satisfied the CHECK and the
+    // 0014 trigger, and gave zero days of notice of a change to the maximum fee.
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO fee_schedules (version, max_fee_pct, payment_terms, body,
+                                    posted_at, effective_from)
+         VALUES (8001, 15, 'Net 15', 'backdated',
+                 now() - interval '10 days',
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date)`),
+      /fee_schedule_seven_day_embargo|check constraint/i,
+    );
+  });
+
+  it('discards a backdated posting time rather than bounding it', async () => {
+    // The mechanism, separately from the outcome. A schedule posted "ten days ago" and
+    // effective in thirty days is lawful — but the record must say it was posted now,
+    // because that is when it was.
+    const [row] = await db.query<{ posted_at: string }>(
       `INSERT INTO fee_schedules (version, max_fee_pct, payment_terms, body,
                                   posted_at, effective_from)
-       VALUES (8001, 15, 'Net 15', 'backdated',
-               now() + interval '2 days', current_date + 30)`));
+       VALUES (8003, 15, 'Net 15', 'derived',
+               now() - interval '10 days',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 30)
+       RETURNING posted_at`);
+    const age = Date.now() - new Date(row!.posted_at).getTime();
+    expect(age, 'a caller chose when the schedule was posted').toBeLessThan(60_000);
+  });
+
+  it('still refuses one posted in the future, which is the other direction', async () => {
+    /*
+     * Not a refusal any more — the value is discarded, so a future posting time becomes
+     * now() and the embargo is measured from now(). That is the right outcome and a
+     * different one from 0014's, so it is asserted as what it is.
+     */
+    const [row] = await db.query<{ posted_at: string; effective_from: string }>(
+      `INSERT INTO fee_schedules (version, max_fee_pct, payment_terms, body,
+                                  posted_at, effective_from)
+       VALUES (8004, 15, 'Net 15', 'forward',
+               now() + interval '2 days',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 30)
+       RETURNING posted_at, effective_from`);
+    expect(Date.now() - new Date(row!.posted_at).getTime()).toBeLessThan(60_000);
+  });
+
+  it('refuses a schedule effective sooner than seven days after that moment', async () => {
+    // The embargo itself, now that the moment it is measured from cannot be chosen.
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO fee_schedules (version, max_fee_pct, payment_terms, body,
+                                    effective_from)
+         VALUES (8005, 15, 'Net 15', 'too soon',
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date + 6)`),
+      /fee_schedule_seven_day_embargo|check constraint/i,
+    );
   });
 
   it('a posted fee schedule cannot be rewritten under the nurse it was given to', async () => {
+    /*
+     * `expectRejection`, not `expectDenied`. The latter catches any throw, so a typo in
+     * the statement reads as a policy refusal — and while this was being written a
+     * sabotage that broke `fee_schedule_guard` into a runtime error passed this test,
+     * which is the same thing happening by accident.
+     *
+     * California's date, not the server's: `current_date + 10` is ten days from the
+     * server's today, which from late afternoon Pacific is already tomorrow — so the
+     * schedule could be one day short of the embargo and refused for that reason
+     * instead.
+     */
     const s = await one<{ id: string }>(
       `INSERT INTO fee_schedules (version, max_fee_pct, payment_terms, body,
-                                  posted_at, effective_from)
-       VALUES (8002, 15, 'Net 15', 'original', now(), current_date + 10) RETURNING id`);
-    await expectDenied(() => db.query(
-      `UPDATE fee_schedules SET max_fee_pct = 40, body = 'rewritten' WHERE id = $1`,
-      [s.id]));
-    await expectDenied(() => db.query(`DELETE FROM fee_schedules WHERE id = $1`, [s.id]));
+                                  effective_from)
+       VALUES (8002, 15, 'Net 15', 'original',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 10) RETURNING id`);
+    await expectRejection(
+      () => db.query(
+        `UPDATE fee_schedules SET max_fee_pct = 40, body = 'rewritten' WHERE id = $1`,
+        [s.id]),
+      /immutable; post a new version/i);
+    await expectRejection(
+      () => db.query(`DELETE FROM fee_schedules WHERE id = $1`, [s.id]),
+      /permanent record and cannot be deleted/i);
   });
 
   it('feedback cannot be revised or deleted by anyone', async () => {
@@ -1251,18 +1367,24 @@ describe('0014 — records that said they were permanent now are', () => {
     const f = await one<{ id: string }>(
       `INSERT INTO referral_feedback (referral_id, referral_service_rating, notes)
        VALUES ($1, 2, 'as said at the time') RETURNING id`, [referral.id]);
-    await expectDenied(() => db.query(
-      `UPDATE referral_feedback SET referral_service_rating = 5 WHERE id = $1`, [f.id]));
-    await expectDenied(() => db.query(
-      `DELETE FROM referral_feedback WHERE id = $1`, [f.id]));
+    await expectRejection(() => db.query(
+      `UPDATE referral_feedback SET referral_service_rating = 5 WHERE id = $1`, [f.id]),
+      /what was said at the time and cannot be UPDATE/i);
+    await expectRejection(() => db.query(
+      `DELETE FROM referral_feedback WHERE id = $1`, [f.id]),
+      /what was said at the time and cannot be DELETE|append-only/i);
   });
 
   it('and only one answer per referral', async () => {
     const referral = await one<{ id: string }>(
       `SELECT referral_id AS id FROM referral_feedback ORDER BY referral_id LIMIT 1`);
-    await expectDenied(() => db.query(
+    // A unique index. Named, because "only one answer per referral" is a statement
+    // about that index and about nothing else — and `expectDenied` would have been
+    // satisfied by the NOT NULL on a column somebody forgets to pass next year.
+    await expectRejection(() => db.query(
       `INSERT INTO referral_feedback (referral_id, referral_service_rating)
-       VALUES ($1, 5)`, [referral.id]));
+       VALUES ($1, 5)`, [referral.id]),
+      /referral_feedback_one_per_referral|duplicate key/i);
   });
 });
 

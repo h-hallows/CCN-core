@@ -35,8 +35,23 @@ function observed(c: CivilDate): CivilDate {
 
 /**
  * California state holidays for one year, as observed ISO dates.
+ *
  * Cesar Chavez Day (31 March) is included — it is a California holiday and is easy to
- * miss when porting a generic US holiday list.
+ * miss when porting a generic US holiday list. Juneteenth (19 June) was NOT, and that
+ * is the same mistake: Gov. Code § 6700(a)(19), added by AB 1655 and effective from
+ * 2023. `isBusinessDay()` returned true for it.
+ *
+ * The direction of that error was conservative where this module counts forward — a
+ * missing holiday makes a deadline earlier than the statute allows, so the written
+ * statement went out sooner. It was not conservative wherever `isBusinessDay()` gates
+ * work rather than counting, which is the reason to fix it rather than note it.
+ *
+ * LINCOLN'S BIRTHDAY (12 February) IS DELIBERATELY ABSENT. It is in § 6700 as well, and
+ * whether it is a holiday for the purpose of counting "business days" under
+ * § 1812.5095(f) is a question for counsel rather than for this file: it is a state
+ * holiday on which much of California's private sector works, and including it moves
+ * every February deadline a day later than a court might. COUNSEL.md carries the
+ * question. Adding it later is one line here and a membership assertion in the test.
  */
 export function caHolidaysForYear(y: number): string[] {
   const thanksgiving = nthWeekdayOfMonth(y, 11, 4, 4);          // 4th Thursday, November
@@ -46,6 +61,7 @@ export function caHolidaysForYear(y: number): string[] {
     nthWeekdayOfMonth(y, 2, 1, 3),                              // Presidents' Day
     observed({ y, m: 3, d: 31 }),                               // Cesar Chavez Day
     lastWeekdayOfMonth(y, 5, 1),                                // Memorial Day
+    observed({ y, m: 6, d: 19 }),                               // Juneteenth, § 6700(a)(19)
     observed({ y, m: 7, d: 4 }),                                // Independence Day
     nthWeekdayOfMonth(y, 9, 1, 1),                              // Labor Day
     observed({ y, m: 11, d: 11 }),                              // Veterans Day
@@ -58,10 +74,45 @@ export function caHolidaysForYear(y: number): string[] {
 
 const holidayCache = new Map<number, Set<string>>();
 
+/**
+ * The observed holidays that fall IN year `y`, wherever they are generated from.
+ *
+ * A holiday can be observed in a different year from the one it belongs to. 1 January
+ * 2028 is a Saturday, so New Year's Day 2028 is observed on Friday 31 December 2027 —
+ * `caHolidaysForYear(2028)` emits `2027-12-31`.
+ *
+ * `isCaHoliday` looked the date up in `caHolidaysForYear(c.y)`, which for 31 December
+ * 2027 is the 2027 set, and 2027's own list does not contain it. So that Friday was a
+ * business day: a disclosure given on Wednesday 29 December 2027 computed its written
+ * statement due 3 January 2028 when the statute gives 4 January. A missed deadline, in
+ * the one calculation this module exists for, on a date four years out and arriving.
+ *
+ * `holidayCache` made it worse by being right: keyed on the year asked for, it cached
+ * the wrong answer for the life of the process.
+ *
+ * So the set for a year is built from that year's generated list and the NEXT year's,
+ * filtered to the dates that land in it.
+ *
+ * Next year's only, and the asymmetry is worth stating because the first draft included
+ * the previous year's too and a sabotage proved that term dead. Every generator here
+ * either stays inside its month or shifts by one day away from a year boundary — the one
+ * exception is New Year's Day, and it shifts BACKWARD: 1 January on a Saturday is
+ * observed on 31 December of the year before, while 1 January on a Sunday is observed on
+ * 2 January, still inside its own year. So a holiday can spill out of a year's list into
+ * the year before it and never into the year after. A `caHolidaysForYear(y - 1)` term
+ * cannot contribute a date in year `y`, and keeping one would be a line no test could
+ * justify.
+ */
+function observedIn(y: number): Set<string> {
+  const prefix = `${String(y).padStart(4, '0')}-`;
+  const all = [...caHolidaysForYear(y), ...caHolidaysForYear(y + 1)];
+  return new Set(all.filter((d) => d.startsWith(prefix)));
+}
+
 export function isCaHoliday(c: CivilDate): boolean {
   let set = holidayCache.get(c.y);
   if (!set) {
-    set = new Set(caHolidaysForYear(c.y));
+    set = observedIn(c.y);
     holidayCache.set(c.y, set);
   }
   return set.has(formatISODate(c));

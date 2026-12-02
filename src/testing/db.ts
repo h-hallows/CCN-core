@@ -160,15 +160,28 @@ export async function asClaims<T>(
   });
 }
 
-/** Assert a statement is refused, whether by a policy or by a guard trigger. */
-export async function expectDenied(run: () => Promise<unknown>): Promise<void> {
-  let denied = false;
-  try {
-    await run();
-  } catch {
-    denied = true;
-  }
-  if (!denied) throw new Error('expected the statement to be denied, but it succeeded');
+/**
+ * Assert a statement is refused BY ROW-LEVEL SECURITY, and nothing else.
+ *
+ * It used to catch any throw at all. So a typo in a column name, a syntax error, a
+ * missing fixture row, or a guard trigger raising for an unrelated reason all read as a
+ * policy refusal — and thirty-six call sites asserted the § 4 matrix through it. Two
+ * instances of that were found while Block A and C were being written: a sabotage that
+ * broke `fee_schedule_guard` into a runtime error passed the test asserting
+ * immutability, and a test titled "cannot be backdated" passed on a forward-dating
+ * refusal while backdating was wide open.
+ *
+ * Narrowed rather than replaced at each site, because the point is a rule: a test whose
+ * subject is a POLICY must fail if the refusal came from anywhere else. A statement
+ * refused by a trigger is a different assertion and `expectRejection` with the
+ * trigger's own message is the way to make it — several call sites moved to that when
+ * this was narrowed, which is the audit rather than a side effect of it.
+ */
+export async function expectDenied(run: () => Promise<unknown>): Promise<string> {
+  return expectRejection(
+    run,
+    /row-level security|permission denied|violates row-level/i,
+  );
 }
 
 /**

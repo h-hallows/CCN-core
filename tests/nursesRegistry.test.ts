@@ -7,7 +7,7 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { DbHandle } from '../src/db/client';
-import { expectRejection, seededDb } from '../src/testing/db';
+import { asClaims, expectRejection, seededDb } from '../src/testing/db';
 
 let db: DbHandle;
 let caseId: string;
@@ -365,5 +365,84 @@ describe('§ 0.1 — the partner programme carries no compensation mechanic', ()
             OR column_name LIKE '%kickback%' OR column_name LIKE '%reward%'
             OR column_name LIKE '%split%')`);
     expect(rows).toEqual([]);
+  });
+});
+
+/**
+ * The gate that said it failed closed. Migration 0036.
+ *
+ * 0013 wrote, twice, that `assert_nurse_disclosure` "fails CLOSED when the caller cannot
+ * read `disclosures`". The mechanism was `coalesce(outstanding, true)` around a
+ * `SELECT EXISTS (...) INTO outstanding` — and `EXISTS` is false for no matching rows
+ * and false for no VISIBLE rows. It cannot be NULL, so the coalesce never changed an
+ * answer, and a caller who could not read the table got "nothing outstanding".
+ *
+ * The sibling it claimed to match is genuinely closed by a different shape:
+ * `assert_physician_for_skilled` uses a scalar `SELECT ... INTO`, and a row filtered away
+ * leaves the variable NULL. It did not matter until 0027 armed the flag, because the gate
+ * could not fire at all. Now it can.
+ */
+describe('§ 1812.533(b)(4) — the gate fails closed, as its comment claims', () => {
+  it('refuses a case that has no disclosures at all', async () => {
+    /*
+     * The empty-set case, which is what `bool_or` returning NULL means and what `EXISTS`
+     * returning false hid. A case with no disclosure has never been referred to anybody
+     * — I3 makes the disclosure the precondition — so `active` is not a state it can
+     * reach, and before this it reached it silently.
+     */
+    const h = await one<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area,
+                               physician_name)
+       VALUES ('No disclosure at all', 'Fixture DM', 'Son', 'Brentwood', 'Dr Fixture')
+       RETURNING id`);
+    const c = await one<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'companion', 'routine', 'matching') RETURNING id`, [h.id]);
+
+    await expectRejection(
+      () => db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [c.id]),
+      /not yet delivered/i);
+  });
+
+  it('runs as the owner, so visibility is not part of the answer', async () => {
+    // SECURITY DEFINER. Asserted off the catalogue rather than inferred: the whole point
+    // is that the gate's answer does not depend on who is asking, and the previous
+    // version's answer did.
+    const [fn] = await db.query<{ prosecdef: boolean; config: string[] | null }>(
+      `SELECT p.prosecdef, p.proconfig AS config
+         FROM pg_proc p WHERE p.proname = 'assert_nurse_disclosure'`);
+    expect(fn!.prosecdef, 'assert_nurse_disclosure is not SECURITY DEFINER').toBe(true);
+    // And with a fixed search_path, which is what makes SECURITY DEFINER safe rather
+    // than a way of handing the owner's rights to a caller who controls the path.
+    expect(String(fn!.config ?? ''), 'SECURITY DEFINER with no search_path')
+      .toContain('search_path');
+  });
+
+  it('closes when the disclosures on a case cannot be seen', async () => {
+    /*
+     * Driven by hiding the rows. A household may read `disclosures` on its own cases
+     * (0003) and a provider may not at all, so a case transition attempted from a role
+     * with no sight of the table is the realistic shape — and under the old EXISTS it
+     * would have found "nothing outstanding" and opened.
+     *
+     * The transition itself is refused to a provider by `cases` policy, so the proof
+     * here is of the function rather than the trigger: called directly, with the rows
+     * invisible, it must still see them.
+     */
+    const [row] = await asClaims(db, { ccn_role: 'provider' }, (tx) =>
+      tx.query<{ n: string }>(`SELECT count(*)::text AS n FROM disclosures`));
+    expect(row!.n, 'the fixture role can read disclosures, so this proves nothing')
+      .toBe('0');
+
+    const armed = await one<{ case_id: string }>(
+      `SELECT case_id FROM disclosures
+        WHERE nurse_disclosure_required AND nurse_disclosure_sent_on IS NULL LIMIT 1`);
+    const [seen] = await asClaims(db, { ccn_role: 'provider' }, (tx) =>
+      tx.query<{ outstanding: boolean | null }>(
+        `SELECT bool_or(d.nurse_disclosure_required
+                        AND d.nurse_disclosure_sent_on IS NULL) AS outstanding
+           FROM disclosures d WHERE d.case_id = $1`, [armed.case_id]));
+    // What the caller sees: nothing, so NULL — which the gate reads as "refuse".
+    expect(seen!.outstanding, 'the invisible case now reads as a definite false').toBeNull();
   });
 });

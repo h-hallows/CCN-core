@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { DbHandle } from '../src/db/client';
 import {
-  caseIdWhere, expectRejection, providerIdByName, seededDb,
+  caseIdWhere, expectDenied, expectRejection, providerIdByName, seededDb,
 } from '../src/testing/db';
 
 let db: DbHandle;
@@ -700,5 +700,59 @@ describe('append-only means TRUNCATE too', () => {
     // genuinely clear, and a guard on it would be a guard nobody could explain.
     await db.query(`TRUNCATE inquiries CASCADE`);
     expect(await db.query(`SELECT 1 FROM inquiries`)).toEqual([]);
+  });
+});
+
+/**
+ * The helper that twenty assertions in rls.test.ts rest on.
+ *
+ * `expectDenied` used to catch any throw at all, so a typo in a column name, a syntax
+ * error, a missing fixture row or an unrelated guard trigger all read as a policy
+ * refusal. Two instances of that were found while Block A and Block C were written: a
+ * sabotage that broke `fee_schedule_guard` into a runtime error passed the test
+ * asserting immutability, and a test titled "cannot be backdated" passed on a
+ * forward-dating refusal while backdating was wide open.
+ *
+ * Narrowing it turned nine tests in rls.test.ts red — nine assertions about the § 4
+ * policy matrix that were being satisfied by a trigger, a CHECK or a unique index. Each
+ * now names the control that actually speaks.
+ *
+ * Tested here because nothing else would notice it being widened again. Reverting the
+ * narrowing leaves the whole suite green, since every remaining caller does get a policy
+ * refusal — the weakness is in what it would ACCEPT, which only a test of the helper can
+ * state.
+ */
+describe('expectDenied', () => {
+  it('accepts a row-level security refusal', async () => {
+    const message = await expectDenied(() => db.query(
+      `DO $$ BEGIN RAISE EXCEPTION 'new row violates row-level security policy'; END $$`));
+    expect(message).toMatch(/row-level security/);
+  });
+
+  it('accepts a permission denial, which is the GRANT half of the same posture', async () => {
+    const message = await expectDenied(() => db.query(
+      `DO $$ BEGIN RAISE EXCEPTION 'permission denied for table households'; END $$`));
+    expect(message).toMatch(/permission denied/);
+  });
+
+  it('refuses a refusal that came from somewhere else', async () => {
+    // The whole point. A trigger raising for an unrelated reason is not the § 4 matrix
+    // holding, and a test whose subject is a policy must say so.
+    await expect(
+      expectDenied(() => db.query(
+        `DO $$ BEGIN RAISE EXCEPTION 'append-only: UPDATE on audit_log is not permitted'; END $$`)),
+    ).rejects.toThrow(/not for the expected reason/i);
+  });
+
+  it('refuses a typo, which is the way this failed in practice', async () => {
+    await expect(
+      expectDenied(() => db.query(`SELECT no_such_column FROM households`)),
+    ).rejects.toThrow(/not for the expected reason/i);
+  });
+
+  it('still refuses a statement that succeeds', async () => {
+    await expect(
+      expectDenied(() => db.query(`SELECT 1`)),
+    ).rejects.toThrow(/expected the statement to be rejected/i);
   });
 });

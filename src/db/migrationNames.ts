@@ -54,4 +54,6 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0032_the_front_door_is_not_the_owner.sql',
   '0033_a_note_knows_who_wrote_it.sql',
   '0034_the_door_code_travels_with_live_work.sql',
+  '0035_the_embargo_is_seven_days_of_notice.sql',
+  '0036_the_gate_claimed_to_fail_closed.sql',
 ];
