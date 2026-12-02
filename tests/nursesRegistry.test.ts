@@ -399,9 +399,12 @@ describe('§ 1812.533(b)(4) — the gate fails closed, as its comment claims', (
       `INSERT INTO cases (household_id, care, urgency, status)
        VALUES ($1, 'companion', 'routine', 'matching') RETURNING id`, [h.id]);
 
+    // Its own message. The first version of this refused under "nurses' registry
+    // disclosure not yet delivered", which is a statement about an obligation nobody on
+    // this case is owed — the case has no disclosures, not an undelivered one.
     await expectRejection(
       () => db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [c.id]),
-      /not yet delivered/i);
+      /no disclosure has been recorded on it/i);
   });
 
   it('runs as the owner, so visibility is not part of the answer', async () => {

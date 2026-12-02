@@ -52,7 +52,26 @@ BEGIN
       FROM disclosures d
      WHERE d.case_id = NEW.id;
 
-    IF coalesce(outstanding, true) THEN
+    /*
+     * TWO REASONS, TWO MESSAGES.
+     *
+     * NULL here means no disclosures on the case at all — and because this function is
+     * SECURITY DEFINER it means that for certain, rather than meaning "none this caller
+     * can see". A case with no disclosure has never been referred to anybody: I3 makes
+     * the disclosure the precondition for the referral, and `active` follows `referred`.
+     * So it is refused, and it is refused for that reason rather than under a message
+     * about a nurses'-registry disclosure nobody is owed.
+     *
+     * Only a transition into `active` reaches here, so an imported case that is already
+     * active is not locked out of anything by this.
+     */
+    IF outstanding IS NULL THEN
+      RAISE EXCEPTION
+        'Case % cannot start: no disclosure has been recorded on it, so no referral has '
+        'been made — I3', NEW.id;
+    END IF;
+
+    IF outstanding THEN
       RAISE EXCEPTION
         'Case % cannot start: nurses'' registry disclosure not yet delivered to the patient',
         NEW.id;
