@@ -1,0 +1,54 @@
+/**
+ * The migration filenames, as data rather than as a directory listing.
+ *
+ * `migrationFiles()` reads `migrations/` with `readdir`, which is right for the migrator
+ * — it needs the SQL itself and always runs from a checkout. It is wrong for anything
+ * that ships to a serverless runtime: a bundler traces imports, not `readdir`, so the
+ * directory is simply absent from the deployed function and the call returns nothing.
+ *
+ * REG's /api/health is the consumer that got bitten. It compares the `_migrations` table
+ * against the files this build expects, and in a deployed build it could read the table
+ * and not the files — so it reported schema "unknown", "connected, but this build cannot
+ * read its own migration list", and ok: false against a database with every migration
+ * applied. That is the one thing that route exists to get right. Two rounds of
+ * `outputFileTracingIncludes` globs failed to fix it, which is the point at which a list
+ * the bundler cannot miss beats a cleverer glob.
+ *
+ * A hand-maintained copy of a directory drifts, so it is not hand-maintained in effect:
+ * `tests/migrationList.test.ts` compares this array with the directory and fails on any
+ * difference, order included. Adding a migration means adding a line here, and the test
+ * says so by name.
+ */
+export const MIGRATION_NAMES: readonly string[] = [
+  '0001_init.sql',
+  '0002_front_door.sql',
+  '0003_rls.sql',
+  '0004_nurses_registry.sql',
+  '0005_intake_support.sql',
+  '0006_client_portal_reads.sql',
+  '0007_engaged_provider_visibility.sql',
+  '0008_credential_submissions.sql',
+  '0009_provider_bio.sql',
+  '0010_case_area_for_provider.sql',
+  '0011_provider_reads_own_notes.sql',
+  '0012_partner_portal.sql',
+  '0013_close_write_to_read_escalation.sql',
+  '0014_constrain_the_remaining_writes.sql',
+  '0015_documents.sql',
+  '0016_sharing_is_not_evidence.sql',
+  '0017_a_submission_points_at_its_own_paper.sql',
+  '0018_a_disclosure_can_produce_what_it_delivered.sql',
+  '0019_one_live_bench_one_open_request.sql',
+  '0020_a_partner_can_read_their_own_card.sql',
+  '0021_the_audit_log_speaks_one_language.sql',
+  '0022_a_missed_shift_is_a_households_missed_shift.sql',
+  '0023_a_referral_without_a_log_sheet_is_not_a_referral.sql',
+  '0024_a_foreign_key_nobody_indexed.sql',
+  '0025_an_advertisement_runs_over_a_period.sql',
+  '0026_a_published_rate_is_a_claim.sql',
+  '0027_arm_the_nurse_disclosure.sql',
+  '0028_a_disclosure_belongs_to_its_own_case.sql',
+  '0029_chapter_7_follows_the_nurse.sql',
+  '0030_an_ineligible_provider_cannot_reach_a_bench.sql',
+  '0031_truncate_is_a_deletion.sql',
+];
