@@ -20,6 +20,7 @@ import type { DbHandle } from '../src/db/client';
 import {
   asClaims, caseIdWhere, expectDenied, expectRejection, providerIdByName, seededDb,
 } from '../src/testing/db';
+import { STATUTORY_VERSIONS } from '../src/domain/statutoryVersions';
 
 let db: DbHandle;
 
@@ -968,5 +969,185 @@ describe('unvalidated constraints', () => {
     const fn = await db.query<{ src: string }>(
       `SELECT prosrc AS src FROM pg_proc WHERE proname = 'unvalidated_constraint_violations'`);
     expect(fn[0]!.src).toContain('WHERE NOT (%s)');
+  });
+});
+
+/**
+ * I9, § 1812.5095(i)–(j), and the exception that was wider than the statute.
+ *
+ * `NEVER_ALLOWED` held three compound phrases — "surety bond", "bonded and insured",
+ * "licensed and bonded" — so bare "we are bonded", "fully insured", "state licensed" and
+ * "accredited" all passed. (i) and (j) are not about compound phrases; they are about the
+ * claim, and "we are bonded" says to a reader exactly what "bonded and insured" says.
+ *
+ * And `copyTermsFor` returned only `NEVER_ALLOWED` inside `content/statutory/`, which
+ * permitted "our nurses", "our caregivers", "our staff" and "our employees" there. No
+ * statute contains any of them: they are possessive forms about the registry's own
+ * relationship to the people it refers, which is the thing § 1812.5095(g) bars.
+ *
+ * Each term is planted and the linter run, because a ruleset is only as good as what it
+ * is actually fed.
+ */
+describe('the copy ruleset reaches what the statute reaches', () => {
+  const LINT = fileURLToPath(new URL('../src/lint/run.mjs', import.meta.url));
+
+  function lint(files: Record<string, string>): { ok: boolean; output: string } {
+    const dir = mkdtempSync(join(tmpdir(), 'ccn-i9-'));
+    try {
+      for (const [name, body] of Object.entries(files)) {
+        const full = join(dir, name);
+        mkdirSync(join(full, '..'), { recursive: true });
+        writeFileSync(full, body);
+      }
+      try {
+        return { ok: true, output: execFileSync('node', [LINT, dir], { encoding: 'utf8' }) };
+      } catch (err) {
+        const e = err as { stdout?: string; stderr?: string };
+        return { ok: false, output: `${e.stdout ?? ''}${e.stderr ?? ''}` };
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const BOND_AND_LICENCE = [
+    'We are bonded and ready to help.',
+    'A fully bonded registry you can trust.',
+    'We are licensed in California.',
+    'We are insured for every referral.',
+    'Fully licensed and ready.',
+    'Fully insured, always.',
+    'A state licensed registry.',
+    'State-approved since 2026.',
+    'An accredited nurses registry.',
+    'Our accreditation is current.',
+  ];
+
+  it.each(BOND_AND_LICENCE)('refuses %s in ordinary copy', (line) => {
+    const result = lint({ 'page.tsx': `export const copy = '${line}';` });
+    expect(result.ok, `the linter accepted: ${line}`).toBe(false);
+  });
+
+  it.each(BOND_AND_LICENCE)('refuses %s inside content/statutory too', (line) => {
+    /*
+     * § 1812.5095(i)–(j) is about what the registry may claim, and a statutory
+     * directory is not a licence to claim it. No reproduced text contains any of these.
+     */
+    const result = lint({ 'content/statutory/x.ts': `export const copy = '${line}';` });
+    expect(result.ok, `the statutory directory accepted: ${line}`).toBe(false);
+  });
+
+  const POSSESSIVE_OUR = ['our nurses', 'our caregivers', 'our staff', 'our employees'];
+
+  it.each(POSSESSIVE_OUR)('refuses "%s" inside content/statutory', (term) => {
+    // The hole the old exception had: these were permitted there, and no statute
+    // contains them. § 1812.5095(g) is exactly about this form of words.
+    const result = lint({ 'content/statutory/x.ts': `export const copy = 'Ask ${term} today.';` });
+    expect(result.ok, `the statutory directory accepted: ${term}`).toBe(false);
+  });
+
+  it('still permits the three terms the statute puts in those texts', () => {
+    /*
+     * The other half, and the one that matters if this is over-tightened: the
+     * § 1812.5095(f) written statement contains "independent contractor", the
+     * § 1812.533(b)(4) residence disclosure contains "self-employed", and both contain
+     * "employee". Banning them inside the statutory directory would make the reproduced
+     * texts unshippable.
+     */
+    const result = lint({
+      'content/statutory/x.ts':
+        "export const copy = 'The domestic worker may be your employee or an independent "
+        + "contractor, or self-employed.';",
+    });
+    expect(result.ok, `the linter refused a statutory text: ${result.output}`).toBe(true);
+  });
+
+  it('still refuses those three outside the statutory directory', () => {
+    for (const term of ['independent contractor', 'self-employed', 'employee']) {
+      const result = lint({ 'page.tsx': `export const copy = 'They are an ${term}.';` });
+      expect(result.ok, `ordinary copy accepted: ${term}`).toBe(false);
+    }
+  });
+
+  it('does not ban a provider\'s own licence, which is on nearly every surface', () => {
+    /*
+     * The reason these are phrases and not words. "Licensed" alone cannot be banned —
+     * the registry writes about a provider's RN licence everywhere, and "licensed
+     * vocational nurse" is a job title. The ban is on the forms that make the REGISTRY
+     * the subject.
+     */
+    const result = lint({
+      'page.tsx':
+        "export const copy = 'Her registered nurse licence is confirmed, and every "
+        + "licensed vocational nurse we refer is checked the same way.';",
+    });
+    expect(result.ok, `the linter refused a provider's licence: ${result.output}`).toBe(true);
+  });
+
+  it('does not ban auto insurance, which is a credential this system tracks', () => {
+    const result = lint({
+      'page.tsx': "export const copy = 'Auto insurance and a driving licence are on file.';",
+    });
+    expect(result.ok, `the linter refused a credential name: ${result.output}`).toBe(true);
+  });
+});
+
+/**
+ * The statutory version map. Migration 0038.
+ *
+ * `disclosures.statutory_versions` records which wording each text was at the moment a
+ * disclosure was given, because one `statutory_version` column answered for four
+ * documents and three of four labels on the household's compliance screen were wrong
+ * whenever the texts diverged.
+ *
+ * The numbers live here rather than beside the texts because the row is written by the
+ * console, inside the referral transaction, and the texts live in the public platform.
+ * `CCN-external: tests/statutory.test.ts` asserts the two agree.
+ */
+describe('the statutory version map', () => {
+  it('names a version for every document a disclosure produces', () => {
+    for (const key of ['oral', 'written', 'nurses_registry', 'complaints'] as const) {
+      expect(STATUTORY_VERSIONS[key], `no version recorded for ${key}`).toBeTruthy();
+    }
+  });
+
+  it('is stored as an object, so a version belongs to a document', async () => {
+    /*
+     * A list would lose which version belongs to which document, which is the whole
+     * defect. The CHECK is NOT VALID, for the usual reason — existing rows predate the
+     * column — so it binds every new row and `v_unvalidated_constraint_violations`
+     * reports any that do not satisfy it.
+     */
+    const caseId = await caseIdWhere(db, `c.status = 'active'`);
+    const [prov] = await db.query<{ id: string }>(`SELECT id FROM providers LIMIT 1`);
+    const [tl] = await db.query<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture', $2) RETURNING id`,
+      [caseId, prov!.id]);
+
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO disclosures
+           (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+            for_provider_id, statutory_versions)
+         VALUES ($1, $2, 'x', 'operator', 'phone',
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3,
+                 '["1","1"]'::jsonb)`,
+        [caseId, tl!.id, prov!.id]),
+      /statutory_versions_is_an_object|check constraint/i);
+  });
+
+  it('cannot be rewritten once the disclosure is recorded', async () => {
+    /*
+     * `disclosure_guard` is an allow-list since 0018, and nothing adds this column to
+     * it — deliberately. A version record that can be changed afterwards is not a record
+     * of which wording somebody received.
+     */
+    const [d] = await db.query<{ id: string }>(`SELECT id FROM disclosures LIMIT 1`);
+    await expectRejection(
+      () => db.query(
+        `UPDATE disclosures SET statutory_versions = '{"oral":"9"}'::jsonb WHERE id = $1`,
+        [d!.id]),
+      /immutable; only the delivery fields/i);
   });
 });

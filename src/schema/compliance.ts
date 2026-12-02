@@ -1,5 +1,7 @@
 /** Spec § 3.6 and § 3.7 — the compliance record. Append-only at the database level. */
-import { boolean, check, date, index, integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import {
+  boolean, check, date, index, integer, jsonb, pgTable, text, timestamp, uuid,
+} from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { referralOutcome, timelineType, userRole } from './enums';
 import { cases, households } from './households';
@@ -65,6 +67,13 @@ export const disclosures = pgTable('disclosures', {
   complaintContactsSentOn: date('complaint_contacts_sent_on'),
   /** Which version of the statutory text was delivered. See content/statutory. */
   statutoryVersion: text('statutory_version').notNull().default('v1'),
+  /**
+   * Migration 0038. Document key to the version of that text in force when this
+   * disclosure was given — because `statutoryVersion` is one value and the portal
+   * renders four documents from each row, so three of four labels were wrong whenever
+   * the texts diverged. Written at insert and immutable.
+   */
+  statutoryVersions: jsonb('statutory_versions').notNull().default({}),
   /**
    * Migration 0018. The copy of the § 1812.5095(f) statement that was sent, if one was
    * kept — so the record can produce what it delivered rather than only assert it.

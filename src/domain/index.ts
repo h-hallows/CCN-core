@@ -15,3 +15,4 @@ export * from './audit';
 export * from './assignment';
 export * from './advertising';
 export * from './rates';
+export * from './statutoryVersions';

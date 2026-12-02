@@ -46,19 +46,62 @@ export const FORBIDDEN_COPY = [
  * Paths are matched as substrings of the path relative to the linted root, so the
  * exception travels with the files rather than with a filename convention.
  */
+export const EMPLOYEE_TERM = 'employee';
+
 export const STATUTORY_ALLOWED_IN = [
   'content/statutory/',
   'components/content/statutory/',
 ];
 
-/** Forbidden everywhere, including the statutory directory. No statute requires these. */
+/**
+ * Forbidden everywhere, including the statutory directory. No statute contains these.
+ *
+ * § 1812.5095(i) bars a nurses' registry from advertising or referring to its surety
+ * bond, and (j) from representing that it is licensed, approved or regulated by any
+ * public body. The three phrases that were here are the compound forms — and bare
+ * "bonded", bare "insured" of the registry, "fully insured", "licensed" of the registry,
+ * "accredited", "certified by" and "award" all passed.
+ *
+ * (i) and (j) are not about compound phrases; they are about the claim. "We are bonded"
+ * and "bonded and insured" say the same thing to a reader, and the statute reaches the
+ * first as plainly as the second.
+ *
+ * WHY SOME OF THESE ARE PHRASES AND NOT WORDS. "Licensed" alone cannot be banned: the
+ * registry writes about a provider's RN licence on nearly every surface, and
+ * `licensed vocational nurse` is a job title. So the ban is on the forms that make the
+ * REGISTRY the subject — "we are licensed", "fully licensed", "licensed registry",
+ * "state licensed" — and `tests/invariants.test.ts` plants each one.
+ *
+ * The same reasoning for "insured": a provider's auto insurance is a credential this
+ * system tracks by name.
+ */
 export const NEVER_ALLOWED = [
+  // § 1812.5095(i) — the bond, in any form.
   'surety bond',
   'bonded and insured',
   'licensed and bonded',
+  'we are bonded',
+  'fully bonded',
+  'bonded registry',
+  'bonded agency',
+  // § 1812.5095(j) — licensure, approval or regulation of the registry itself.
+  'we are licensed',
+  'we are insured',
+  'fully licensed',
+  'fully insured',
+  'licensed registry',
+  'licensed agency',
+  'state licensed',
+  'state-licensed',
+  'state approved',
+  'state-approved',
+  'state regulated',
+  'state-regulated',
+  'licensed by the state',
+  'approved by the state',
+  'accredited',
+  'accreditation',
 ];
-
-export const EMPLOYEE_TERM = 'employee';
 
 /** @deprecated kept for callers that have not moved to STATUTORY_ALLOWED_IN. */
 export const EMPLOYEE_ALLOWED_IN = STATUTORY_ALLOWED_IN;
@@ -67,14 +110,40 @@ export function isStatutoryPath(relativePath) {
   return STATUTORY_ALLOWED_IN.some((allowed) => relativePath.includes(allowed));
 }
 
+/**
+ * The terms that actually appear in the statutory texts, and nothing else.
+ *
+ * The exception used to be the whole of FORBIDDEN_COPY minus NEVER_ALLOWED, which meant
+ * "our nurses", "our caregivers", "our staff" and "our employees" were all permitted
+ * inside `content/statutory/`. No statute contains any of them — they are possessive
+ * forms about the registry's own relationship to the people it refers, which is exactly
+ * what § 1812.5095(g) bars, and a statutory directory is no reason to allow them.
+ *
+ * Three terms are in the texts because the legislature put them there:
+ * § 1812.5095(f)'s written statement contains "independent contractor", the
+ * § 1812.533(b)(4) residence disclosure contains "self-employed", and both contain
+ * "employee". Those three are the exception, listed rather than derived.
+ */
+export const STATUTORY_EXCEPTIONS = [
+  'independent contractor',
+  'self-employed',
+  'self employed',
+  EMPLOYEE_TERM,
+];
+
 /** The copy terms that apply to a given file. */
 export function copyTermsFor(relativePath) {
+  const all = [...FORBIDDEN_COPY, EMPLOYEE_TERM, ...NEVER_ALLOWED];
   if (isStatutoryPath(relativePath)) {
-    // Reproducing the statute is the whole job of these files. What stays banned is the
-    // advertising § 1812.5095(i)-(j) forbids outright, which no statutory text contains.
-    return NEVER_ALLOWED;
+    /*
+     * Reproducing the statute is the whole job of these files, and the exception is as
+     * narrow as the statute makes it. Everything else stays banned, including the
+     * possessive-our forms the old exception let through and the § 1812.5095(i)-(j)
+     * advertising claims no statutory text contains.
+     */
+    return all.filter((term) => !STATUTORY_EXCEPTIONS.includes(term));
   }
-  return [...FORBIDDEN_COPY, EMPLOYEE_TERM];
+  return all;
 }
 
 /**

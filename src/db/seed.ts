@@ -12,6 +12,7 @@ import { truncateAll } from '../testing/db';
 import { addDays, civilLA, formatISODate } from '../domain/dates';
 import { writtenStatementDueOn } from '../domain/businessDays';
 import { chapter7Applies } from '../domain/care';
+import { STATUTORY_VERSIONS } from '../domain/statutoryVersions';
 import { ASSIGNMENT_LOG_INSERT, feeBasisOf } from '../domain/assignment';
 import { ADVERTISING_LOG_INSERT } from '../domain/advertising';
 
@@ -692,8 +693,9 @@ async function seed(handle: DbHandle): Promise<void> {
         `INSERT INTO disclosures
            (case_id, timeline_id, disclosed_to, disclosed_by, method, disclosed_at,
             written_due_on, written_sent_on, written_method, for_provider_id,
-            nurse_disclosure_sent_on, nurse_disclosure_method)
-         VALUES ($1,$2,$3,'operator','phone',$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+            nurse_disclosure_sent_on, nurse_disclosure_method, statutory_versions)
+         VALUES ($1,$2,$3,'operator','phone',$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
+         RETURNING id`,
         /*
          * `nurse_disclosure_sent_on` tracks the scenario's status, not the provider's
          * type, and 0027 is why that distinction now matters. The flag is derived from
@@ -713,7 +715,11 @@ async function seed(handle: DbHandle): Promise<void> {
           sc.referral.writtenSent ? 'email and post' : null,
           providerId,
           nurseReferral && careBegun ? disclosedOn : null,
-          nurseReferral && careBegun ? 'phone' : null],
+          nurseReferral && careBegun ? 'phone' : null,
+          // Which wording each text was. The seed records the current versions, which
+          // is the honest thing for a fixture: it is fabricating a history of
+          // disclosures given under the wording that exists now.
+          JSON.stringify(STATUTORY_VERSIONS)],
       );
       /*
        * The referral and its § 1812.529 log sheet go in together, because
