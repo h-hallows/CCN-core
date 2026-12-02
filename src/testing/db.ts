@@ -266,3 +266,63 @@ export async function insertReferral(
     return ref.id;
   });
 }
+
+/**
+ * A fee schedule with a posting date in the past. Fixtures only.
+ *
+ * Migration 0035 derives `posted_at := now()` because a caller-supplied posting date is
+ * how § 1812.527's seven-day embargo was being satisfied by backdating — the nurse got
+ * zero days of notice of a change to the maximum fee chargeable on their work. In
+ * production there is no legitimate reason to say when a schedule was posted: it was
+ * posted when the row was written.
+ *
+ * A test fixture is the exception, and it is a real one. A registry with a fee-schedule
+ * history has schedules posted months ago and effective weeks ago, and three suites need
+ * that shape to test what a provider sees of it — "keeps prior versions, so the terms at
+ * the time are still knowable" cannot be written against a table whose oldest row is
+ * seven days in the future.
+ *
+ * So the guard is stood down for the one statement and restored in `finally`, the way
+ * `truncateAll` does for the TRUNCATE guards. In one place, documented, because the
+ * alternative is three fixtures inventing the same `ALTER TABLE ... DISABLE TRIGGER` and
+ * the third one forgetting to put it back.
+ *
+ * The embargo CHECK is NOT stood down: `effective_from >= posted_at::date + 7` still has
+ * to hold, so a fixture cannot build a schedule that gave less notice than the statute
+ * requires. Only the question of WHEN is relaxed, which is the part a fixture has a
+ * legitimate answer to.
+ */
+export async function insertHistoricalFeeSchedule(
+  handle: DbHandle,
+  input: {
+    version: number;
+    maxFeePct: number;
+    paymentTerms: string;
+    body: string;
+    /** Days before today, in California. Positive. */
+    postedDaysAgo: number;
+    /** Days from today, in California. May be negative for an already-effective one. */
+    effectiveInDays: number;
+  },
+): Promise<string> {
+  if (input.postedDaysAgo < 0) {
+    throw new Error('insertHistoricalFeeSchedule: postedDaysAgo must be positive');
+  }
+  await handle.exec(`ALTER TABLE fee_schedules DISABLE TRIGGER trg_fee_schedule_guard`);
+  try {
+    const [row] = await handle.query<{ id: string }>(
+      `INSERT INTO fee_schedules
+         (version, max_fee_pct, payment_terms, body, posted_at, effective_from)
+       VALUES ($1, $2, $3, $4,
+               now() - ($5 || ' days')::interval,
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + ($6)::int)
+       RETURNING id`,
+      [input.version, input.maxFeePct, input.paymentTerms, input.body,
+        String(input.postedDaysAgo), input.effectiveInDays],
+    );
+    if (!row) throw new Error('insertHistoricalFeeSchedule: nothing inserted');
+    return row.id;
+  } finally {
+    await handle.exec(`ALTER TABLE fee_schedules ENABLE TRIGGER trg_fee_schedule_guard`);
+  }
+}
