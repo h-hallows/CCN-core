@@ -1151,3 +1151,64 @@ describe('the statutory version map', () => {
       /immutable; only the delivery fields/i);
   });
 });
+
+/**
+ * The four terms the statute puts in those texts, asserted one at a time.
+ *
+ * The first draft of `STATUTORY_EXCEPTIONS` had three — "independent contractor",
+ * "self-employed", "employee" — and the linter rejected the § 1812.533(b)(4) residence
+ * disclosure, which contains "home health agency" because the statute puts it there.
+ *
+ * "home health" is the one that has to be right in both directions. HSC § 1726(c)
+ * exempts a registry from Home Health Agency licensure precisely because it is not one,
+ * so the registry describing ITSELF in those words forfeits the exemption it relies on.
+ * The residence disclosure uses the phrase to tell the patient what the registry is not.
+ */
+describe('the statutory exception is exactly the statute', () => {
+  const LINT = fileURLToPath(new URL('../src/lint/run.mjs', import.meta.url));
+
+  function lintOne(path: string, body: string): boolean {
+    const dir = mkdtempSync(join(tmpdir(), 'ccn-i9x-'));
+    try {
+      const full = join(dir, path);
+      mkdirSync(join(full, '..'), { recursive: true });
+      writeFileSync(full, body);
+      try {
+        execFileSync('node', [LINT, dir], { encoding: 'utf8' });
+        return true;
+      } catch {
+        return false;
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const IN_THE_STATUTE = [
+    'independent contractor', 'self-employed', 'self employed', 'home health', 'employee',
+  ];
+
+  it.each(IN_THE_STATUTE)('permits "%s" inside content/statutory', (term) => {
+    expect(
+      lintOne('content/statutory/x.ts', `export const copy = 'the ${term} question';`),
+      `the statutory directory refused "${term}", which the legislature put in those texts`,
+    ).toBe(true);
+  });
+
+  it.each(IN_THE_STATUTE)('still refuses "%s" outside it', (term) => {
+    expect(
+      lintOne('page.tsx', `export const copy = 'the ${term} question';`),
+      `ordinary copy accepted "${term}"`,
+    ).toBe(false);
+  });
+
+  it('permits none of the possessive-our forms anywhere', () => {
+    // Not in any statute, and § 1812.5095(g) is exactly about this form of words.
+    for (const term of ['our nurses', 'our caregivers', 'our staff', 'our employees']) {
+      expect(lintOne('content/statutory/x.ts', `export const copy = 'ask ${term}';`),
+        `the statutory directory accepted "${term}"`).toBe(false);
+      expect(lintOne('page.tsx', `export const copy = 'ask ${term}';`),
+        `ordinary copy accepted "${term}"`).toBe(false);
+    }
+  });
+});

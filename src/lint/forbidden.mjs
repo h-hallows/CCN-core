@@ -119,15 +119,28 @@ export function isStatutoryPath(relativePath) {
  * forms about the registry's own relationship to the people it refers, which is exactly
  * what § 1812.5095(g) bars, and a statutory directory is no reason to allow them.
  *
- * Three terms are in the texts because the legislature put them there:
- * § 1812.5095(f)'s written statement contains "independent contractor", the
- * § 1812.533(b)(4) residence disclosure contains "self-employed", and both contain
- * "employee". Those three are the exception, listed rather than derived.
+ * FOUR terms are in the texts because the legislature put them there, and the fourth is
+ * the one a list written from memory leaves out. § 1812.5095(f)'s written statement
+ * contains "independent contractor"; the § 1812.533(b)(4) residence disclosure contains
+ * "self-employed" AND "home health agency"; both contain "employee".
+ *
+ * "home health" is the one that matters most to get right in both directions. HSC
+ * § 1726(c) exempts a registry from Home Health Agency licensure precisely because it is
+ * not one, so the registry describing ITSELF in those words forfeits the exemption it
+ * relies on — which is why it is in FORBIDDEN_COPY. The residence disclosure uses the
+ * phrase to tell the patient what the registry is not, and refusing it there would make
+ * the statutory text unshippable.
+ *
+ * The first draft of this list had three terms and the linter rejected the residence
+ * disclosure on the fourth. That is the control working, and the reason the list is
+ * written out rather than derived: a derived list would have been quietly right or
+ * quietly wrong, and this one was loudly wrong.
  */
 export const STATUTORY_EXCEPTIONS = [
   'independent contractor',
   'self-employed',
   'self employed',
+  'home health',
   EMPLOYEE_TERM,
 ];
 
