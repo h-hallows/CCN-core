@@ -52,4 +52,6 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0030_an_ineligible_provider_cannot_reach_a_bench.sql',
   '0031_truncate_is_a_deletion.sql',
   '0032_the_front_door_is_not_the_owner.sql',
+  '0033_a_note_knows_who_wrote_it.sql',
+  '0034_the_door_code_travels_with_live_work.sql',
 ];

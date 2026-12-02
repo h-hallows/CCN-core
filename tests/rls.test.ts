@@ -13,7 +13,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { DbHandle, Tx } from '../src/db/client';
 import { operatorClaims, withRole } from '../src/db/withRole';
 import {
-  asClaims, expectDenied, expectRejection, insertReferral, seededDb,
+  asClaims, expectDenied, expectRejection, insertReferral, providerIdByName, seededDb,
 } from '../src/testing/db';
 
 let db: DbHandle;
@@ -805,10 +805,23 @@ describe('W9 — a provider reads back what they wrote, and nothing else', () =>
     referredCase = (await one<{ case_id: string }>(
       `SELECT case_id FROM referrals WHERE provider_id = $1 LIMIT 1`, [providerId]))
       .case_id;
-    noteId = (await one<{ id: string }>(
+    /*
+     * WRITTEN AS THE PROVIDER, which it was not.
+     *
+     * This fixture inserted the "provider's own note" on the operator's connection and
+     * then asserted the provider could read it back. Migration 0011's policy was
+     * `provider_id = current_provider()` — the provider the entry is ABOUT — so it
+     * passed, and the same predicate let a provider read every operator entry carrying
+     * their id, including the `type = 'disclosure'` bodies that name the household's
+     * decision-maker and what the registry told them.
+     *
+     * 0033 keys the policy on authorship, which the operator's insert does not have, so
+     * the fixture now has to write the note the way the provider portal does.
+     */
+    noteId = (await asClaims(db, provider(), (tx) => tx.query<{ id: string }>(
       `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
-       VALUES ($1, 'note', 'provider', 'Opportunity response: not taking this one.', $2)
-       RETURNING id`, [referredCase, providerId])).id;
+       VALUES ($1, 'note', 'Priya Raghunathan', 'Not taking this one.', $2)
+       RETURNING id`, [referredCase, providerId])))[0]!.id;
   });
 
   it('reads its own note', async () => {
@@ -827,11 +840,116 @@ describe('W9 — a provider reads back what they wrote, and nothing else', () =>
     expect(rows).toEqual([]);
   });
 
+  it('cannot read an operator note that names them, which is the one it used to', async () => {
+    /*
+     * The defect, driven directly. An operator entry WITH `provider_id` set — which the
+     * seed writes for every disclosure and every referral — was readable by that
+     * provider under 0011's predicate. The old fixture omitted `provider_id`, so the
+     * test asserted the policy against the one row shape the policy could not reach.
+     */
+    const aboutThem = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator',
+               'Spoken disclosure given to Anil Bhattacharya by phone.', $2)
+       RETURNING id`, [referredCase, providerId]);
+    const rows = await asClaims(db, provider(), (tx) =>
+      tx.query(`SELECT id FROM timeline_entries WHERE id = $1`, [aboutThem.id]));
+    expect(rows, "an operator's disclosure note reached the provider it names")
+      .toEqual([]);
+  });
+
+  it('reads none of the seeded disclosure bodies, which name the decision-maker', async () => {
+    // The live consequence rather than a fixture: the seed writes these for every
+    // referral, so this is what a real provider would have been able to read.
+    const seeded = await db.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM timeline_entries
+        WHERE type = 'disclosure' AND provider_id = $1`, [providerId]);
+    expect(Number(seeded[0]!.n), 'the seed has no disclosure entry naming this provider')
+      .toBeGreaterThan(0);
+
+    const visible = await asClaims(db, provider(), (tx) =>
+      tx.query(`SELECT id FROM timeline_entries WHERE type = 'disclosure'`));
+    expect(visible).toEqual([]);
+  });
+
   it('sees only entries it authored, across the whole table', async () => {
     const rows = await asClaims(db, provider(), (tx) =>
-      tx.query<{ provider_id: string | null }>(`SELECT provider_id FROM timeline_entries`));
+      tx.query<{ authored_by_role: string; authored_by_id: string | null }>(
+        `SELECT authored_by_role, authored_by_id FROM timeline_entries`));
     expect(rows.length).toBeGreaterThan(0);
-    for (const r of rows) expect(r.provider_id).toBe(providerId);
+    for (const r of rows) {
+      // Authorship, not subject. The old version asserted `provider_id`, which is the
+      // column the bug was about, so it agreed with the policy it was checking.
+      expect(r.authored_by_role).toBe('provider');
+      expect(r.authored_by_id).toBe(providerId);
+    }
+  });
+
+  it('cannot sign an entry as the registry', async () => {
+    // `author` is free text and reaches the console's own screens, so 'operator' in it
+    // reads as the registry speaking. Refused rather than overwritten.
+    for (const forged of ['operator', 'intake', 'seed', 'system', 'registry']) {
+      await expectRejection(
+        () => asClaims(db, provider(), (tx) => tx.query(
+          `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+           VALUES ($1, 'note', $3, 'Signed as somebody else.', $2)`,
+          [referredCase, providerId, forged])),
+        /row-level security|new row violates/i,
+      );
+    }
+  });
+
+  it('cannot choose when its own entry happened', async () => {
+    /*
+     * `at` carries "server-set, never client-supplied" since 0001 and nothing enforced
+     * it. Append-only then makes a forged timestamp permanent, inside the
+     * § 1812.5095(f) chain. Overwritten rather than refused: a client sending a
+     * timestamp is usually echoing a row back, and the right answer either way is now().
+     */
+    const [row] = await asClaims(db, provider(), (tx) => tx.query<{ at: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id, at)
+       VALUES ($1, 'note', 'Priya Raghunathan', 'Backdated.', $2,
+               now() - interval '60 days')
+       RETURNING at`, [referredCase, providerId]));
+    const age = Date.now() - new Date(row!.at).getTime();
+    expect(age, 'a provider backdated a timeline entry').toBeLessThan(60_000);
+  });
+
+  it('overwrites an authorship the caller supplies, including the operator\'s', async () => {
+    /*
+     * The trigger assigns both columns unconditionally, and this is the case where that
+     * matters. For a provider the policy's WITH CHECK would refuse a forged
+     * `authored_by_id` anyway; for the operator there is no such policy — and the
+     * connection bypasses row-level security besides (core I16) — so an operator entry
+     * claiming a provider's authorship would be readable by that provider under the new
+     * policy, which is the old bug wearing the new column's name.
+     */
+    const forged = await one<{ id: string; authored_by_role: string; authored_by_id: string | null }>(
+      `INSERT INTO timeline_entries
+         (case_id, type, author, body, authored_by_role, authored_by_id)
+       VALUES ($1, 'call', 'operator', 'Rang the son about the fee.', 'provider', $2)
+       RETURNING id, authored_by_role, authored_by_id`, [referredCase, providerId]);
+    expect(forged.authored_by_role, 'a supplied authorship role was trusted')
+      .toBe('operator');
+    expect(forged.authored_by_id, 'a supplied authorship id was trusted').toBeNull();
+
+    const rows = await asClaims(db, provider(), (tx) =>
+      tx.query(`SELECT id FROM timeline_entries WHERE id = $1`, [forged.id]));
+    expect(rows, 'a forged authorship let a provider read an operator note').toEqual([]);
+  });
+
+  it('refuses an entry from a session that asserts no role at all', async () => {
+    // Fails closed. An entry in the evidence chain that cannot say who wrote it is
+    // worth less than no entry, because it is indistinguishable from one that can.
+    await expectRejection(
+      () => withRole(db, 'ccn_app', null, (tx) => tx.query(
+        `INSERT INTO timeline_entries (case_id, type, author, body)
+         VALUES ($1, 'note', 'nobody', 'From nowhere.')`, [referredCase])),
+      // The trigger's message, not "row-level security". A claimless caller has no
+      // policy on this table either, so the looser matcher passed with the trigger's
+      // check deleted — it was reading the policy's refusal as the trigger's.
+      /asserts no role/i,
+    );
   });
 
   it('still cannot change or delete one — the table is append-only for everyone', async () => {
@@ -1555,5 +1673,220 @@ describe('the public front door', () => {
     expect(changed, 'the front door changed a provider row').toEqual([]);
     expect(await blocked(), 'a provider was marked do_not_refer by the front door')
       .toBe(before);
+  });
+});
+
+/**
+ * The door code travels with live work. Migration 0034.
+ *
+ * `cases.household_profile` is the one field a household writes, and what it holds is
+ * the gate code, which entrance to use, when she wakes, what not to talk about. The
+ * seed's own rows read "Gate code at the Comstock gate" and "His wife passed in March
+ * and he does not want to talk about it".
+ *
+ * `cases_provider_select` grants a provider the row on the strength of
+ * `provider_referred_to_case()`, which has no outcome and no end-date term — so a
+ * provider who declined, or whose engagement ended a year ago, kept read access to it
+ * permanently. Row-level security cannot fix that: the provider legitimately needs the
+ * row, and the household and the provider are the same Postgres role, so column
+ * privileges cannot tell them apart either. One SECURITY DEFINER function decides it
+ * and the column is revoked.
+ */
+describe('cases.household_profile', () => {
+  let liveCase: string;
+  let liveProvider: string;
+  let endedCase: string;
+  let endedProvider: string;
+  let ownerHouseholdId: string;
+  let ownerUserId: string;
+
+  beforeAll(async () => {
+    const live = await one<{ case_id: string; provider_id: string }>(
+      `SELECT r.case_id, r.provider_id FROM referrals r
+         JOIN cases c ON c.id = r.case_id
+        WHERE r.outcome = 'engaged' AND c.ended_on IS NULL
+          AND c.household_profile IS NOT NULL
+        LIMIT 1`);
+    liveCase = live.case_id;
+    liveProvider = live.provider_id;
+
+    const ended = await one<{ case_id: string; provider_id: string }>(
+      `SELECT r.case_id, r.provider_id FROM referrals r
+         JOIN cases c ON c.id = r.case_id
+        WHERE c.ended_on IS NOT NULL
+        LIMIT 1`);
+    endedCase = ended.case_id;
+    endedProvider = ended.provider_id;
+
+    // The seed's ended case has no profile of its own, so there would be nothing to
+    // leak and the test would pass with the control removed. Given one.
+    await db.query(
+      `UPDATE cases SET household_profile = $2 WHERE id = $1`,
+      [endedCase, 'Side gate code is 4417. She naps after lunch.'],
+    );
+
+    // The household users, created here rather than inside the first test that wants
+    // one — which is what the first draft did, so every later test in the block failed
+    // on an undefined row once that one went red.
+    const owner = await one<{ household_id: string }>(
+      `SELECT household_id FROM cases WHERE id = $1`, [liveCase]);
+    ownerHouseholdId = owner.household_id;
+    ownerUserId = (await one<{ id: string }>(
+      `INSERT INTO users (email, display_name, role)
+       VALUES ('profile-household@example.com', 'profile fixture', 'household')
+       ON CONFLICT (email) DO UPDATE SET role = 'household' RETURNING id`)).id;
+    await db.query(
+      `INSERT INTO household_users (user_id, household_id) VALUES ($1,$2)
+       ON CONFLICT DO NOTHING`, [ownerUserId, ownerHouseholdId]);
+  });
+
+  async function asProvider<T>(
+    providerId: string, fn: (tx: Tx) => Promise<T>,
+  ): Promise<T> {
+    // A provider claim has to name a user actually linked to the provider — 0014
+    // cross-checks the claims against `provider_users`, so a bare id resolves to NULL.
+    const [user] = await db.query<{ id: string }>(
+      `INSERT INTO users (email, display_name, role)
+       VALUES ($1, 'profile fixture', 'provider')
+       ON CONFLICT (email) DO UPDATE SET role = 'provider' RETURNING id`,
+      [`profile-${providerId}@example.com`]);
+    await db.query(
+      `INSERT INTO provider_users (user_id, provider_id) VALUES ($1,$2)
+       ON CONFLICT DO NOTHING`, [user!.id, providerId]);
+    return asClaims(db, {
+      ccn_role: 'provider', ccn_user_id: user!.id, ccn_provider_id: providerId,
+    }, fn);
+  }
+
+  it('cannot be selected directly by a portal caller at all', async () => {
+    /*
+     * The column, not the row. This is what makes the rest of the block hold: with
+     * SELECT on `household_profile` revoked from `ccn_app`, no query a portal path
+     * writes can reach it, whatever its WHERE clause says — including one written next
+     * year by somebody who has not read any of this.
+     */
+    await expectRejection(
+      () => asProvider(liveProvider, (tx) =>
+        tx.query(`SELECT household_profile FROM cases WHERE id = $1`, [liveCase])),
+      /permission denied/i,
+    );
+    await expectRejection(
+      () => asClaims(db, {
+        ccn_role: 'household', ccn_user_id: ownerUserId,
+        ccn_household_id: ownerHouseholdId,
+      }, (tx) => tx.query(`SELECT household_profile FROM cases WHERE id = $1`, [liveCase])),
+      /permission denied/i,
+    );
+  });
+
+  it('reaches a provider who is engaged on a live case', async () => {
+    const [row] = await asProvider(liveProvider, (tx) =>
+      tx.query<{ p: string | null }>(
+        `SELECT household_profile_for($1) AS p`, [liveCase]));
+    expect(row!.p, 'the engaged provider cannot read the profile they need').toBeTruthy();
+  });
+
+  it('does not reach a provider whose engagement has ended', async () => {
+    const [row] = await asProvider(endedProvider, (tx) =>
+      tx.query<{ p: string | null }>(
+        `SELECT household_profile_for($1) AS p`, [endedCase]));
+    expect(row!.p, 'a door code reached a provider whose engagement ended').toBeNull();
+  });
+
+  it('does not reach a provider who declined the referral', async () => {
+    /*
+     * Built, because the seed has no declined referral — every one of its referrals is
+     * engaged or unresolved. A test that could only check the states the fixture happens
+     * to contain is the shape this project keeps finding.
+     */
+    const [h] = await db.query<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area,
+                               physician_name)
+       VALUES ('Declined fixture', 'Declined DM', 'Son', 'Brentwood', 'Dr Fixture')
+       RETURNING id`);
+    const [c] = await db.query<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status, household_profile)
+       VALUES ($1, 'companion', 'routine', 'referred',
+               'Key is under the pot. Do not ring the bell before nine.')
+       RETURNING id`, [h!.id]);
+    const declinedProvider = await providerIdByName(db, 'Harriet Soon');
+    await insertReferral(db, {
+      caseId: c!.id, providerId: declinedProvider, outcome: 'declined_by_provider',
+    });
+
+    const [row] = await asProvider(declinedProvider, (tx) =>
+      tx.query<{ p: string | null }>(`SELECT household_profile_for($1) AS p`, [c!.id]));
+    expect(row!.p, 'a door code reached a provider who declined').toBeNull();
+  });
+
+  it('does not reach a provider on a case they were never referred to', async () => {
+    // Chosen by the predicate, not by name. Naming one gave Bea Villanueva, who is
+    // engaged on the very case this block picked as its live one — a "stranger" who
+    // was entitled to the profile, so the test failed for the right reason about the
+    // wrong row.
+    const stranger = (await one<{ id: string }>(
+      `SELECT p.id FROM providers p
+        WHERE p.status = 'active'
+          AND NOT EXISTS (SELECT 1 FROM referrals r
+                           WHERE r.case_id = $1 AND r.provider_id = p.id)
+        ORDER BY p.full_name LIMIT 1`, [liveCase])).id;
+    const [row] = await asProvider(stranger, (tx) =>
+      tx.query<{ p: string | null }>(`SELECT household_profile_for($1) AS p`, [liveCase]));
+    expect(row!.p).toBeNull();
+  });
+
+  it('reaches the household that wrote it', async () => {
+    const [row] = await asClaims(db, {
+      ccn_role: 'household', ccn_user_id: ownerUserId,
+      ccn_household_id: ownerHouseholdId,
+    }, (tx) => tx.query<{ p: string | null }>(
+      `SELECT household_profile_for($1) AS p`, [liveCase]));
+    expect(row!.p, 'a household cannot read back its own words').toBeTruthy();
+  });
+
+  it('does not reach another household', async () => {
+    const other = await one<{ id: string }>(
+      `SELECT h.id FROM households h
+        WHERE h.id <> (SELECT household_id FROM cases WHERE id = $1) LIMIT 1`, [liveCase]);
+    const [user] = await db.query<{ id: string }>(
+      `INSERT INTO users (email, display_name, role)
+       VALUES ('profile-other@example.com', 'profile fixture', 'household')
+       ON CONFLICT (email) DO UPDATE SET role = 'household' RETURNING id`);
+    await db.query(
+      `INSERT INTO household_users (user_id, household_id) VALUES ($1,$2)
+       ON CONFLICT DO NOTHING`, [user!.id, other.id]);
+    const [row] = await asClaims(db, {
+      ccn_role: 'household', ccn_user_id: user!.id, ccn_household_id: other.id,
+    }, (tx) => tx.query<{ p: string | null }>(
+      `SELECT household_profile_for($1) AS p`, [liveCase]));
+    expect(row!.p).toBeNull();
+  });
+
+  it('is not restored by a table-wide grant, which is how it would come back', async () => {
+    /*
+     * 0003 grants `SELECT, INSERT, UPDATE ON ALL TABLES` to `ccn_app`, and several later
+     * migrations re-run a grant per table. Any of them touching `cases` by table would
+     * silently re-open this column — the revoke is the only thing holding it, and it is
+     * one line in one migration against a pattern the schema uses everywhere.
+     */
+    const [grant] = await db.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM information_schema.column_privileges
+        WHERE grantee = 'ccn_app' AND table_name = 'cases'
+          AND column_name = 'household_profile' AND privilege_type = 'SELECT'`);
+    expect(grant!.n, 'ccn_app has SELECT on cases.household_profile again').toBe('0');
+
+    // And the revoke did not take more than it meant to. `REVOKE SELECT ON cases` is
+    // what makes the column revoke stick, and the GRANT that follows it has to put
+    // every other column back or the portals read nothing.
+    const [missing] = await db.query<{ cols: string | null }>(
+      `SELECT string_agg(c.column_name, ', ') AS cols
+         FROM information_schema.columns c
+        WHERE c.table_schema = current_schema() AND c.table_name = 'cases'
+          AND c.column_name <> 'household_profile'
+          AND NOT EXISTS (
+            SELECT 1 FROM information_schema.column_privileges p
+             WHERE p.grantee = 'ccn_app' AND p.table_name = 'cases'
+               AND p.column_name = c.column_name AND p.privilege_type = 'SELECT')`);
+    expect(missing!.cols, 'the revoke took columns the portals need').toBeNull();
   });
 });

@@ -1,7 +1,7 @@
 /** Spec § 3.6 and § 3.7 — the compliance record. Append-only at the database level. */
 import { boolean, check, date, index, integer, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
-import { referralOutcome, timelineType } from './enums';
+import { referralOutcome, timelineType, userRole } from './enums';
 import { cases, households } from './households';
 import { providers } from './providers';
 
@@ -15,6 +15,15 @@ export const timelineEntries = pgTable('timeline_entries', {
   author: text('author').notNull(),
   body: text('body').notNull(),
   providerId: uuid('provider_id').references(() => providers.id),
+  /**
+   * Migration 0033. WHO WROTE THIS, which is not `providerId` — that is who the entry
+   * is ABOUT, and a policy read one as the other, so a provider could read the
+   * registry's disclosure notes about the household they were referred to. Set
+   * server-side from the session claim by `set_timeline_authorship`, never accepted
+   * from the caller.
+   */
+  authoredByRole: userRole('authored_by_role'),
+  authoredById: uuid('authored_by_id'),
 }, (t) => [
   index('timeline_case_idx').on(t.caseId, t.at),
   index('timeline_household_idx').on(t.householdId, t.at),

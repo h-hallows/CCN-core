@@ -146,6 +146,42 @@ are a defence against the ordinary mistake — the migration written in a hurry,
 cleanup script, the `TRUNCATE ... CASCADE` aimed at something else — and TRUNCATE was
 the largest hole left in that.
 
+## I17 — a note knows who wrote it, and the door code travels with live work
+
+Two columns that meant one thing and were read as another.
+
+**`timeline_entries.provider_id` is who the entry is ABOUT.** `timeline_provider_select_own`
+(migration 0011) read it as who WROTE it — its own comment three lines above says "a
+provider reads their own notes" — so a provider could read every operator entry carrying
+their id, including the `type = 'disclosure'` bodies that name the household's
+decision-maker and what the registry told them. The seed writes one for every referral.
+Migration 0033 adds `authored_by_role` and `authored_by_id`, set server-side from the
+session claim and never from the payload, and keys the policy on those. It also forces
+`at := now()` for every role but the operator — 0001 said "server-set, never
+client-supplied" and nothing enforced it, so a provider could date an entry whenever they
+liked and append-only then made it permanent — and refuses an `author` of 'operator',
+'intake', 'seed', 'test', 'system' or 'registry' from a provider, because that field
+reaches the console's screens and reads as the registry speaking.
+
+**`cases.household_profile` holds door codes.** The seed's own rows read "Gate code at the
+Comstock gate" and "His wife passed in March and he does not want to talk about it". A
+provider who declined the referral, or whose engagement ended a year ago, kept read access
+to it permanently, and EXT selected it for every referral a provider had ever had.
+
+Row-level security cannot fix that, which is why migration 0034 does not try: the provider
+legitimately needs the row — `/pro/engagements` lists their whole history — and the
+household and the provider are the same Postgres role, `ccn_app`, differing only by their
+claim, so column privileges cannot tell them apart either. Instead `SELECT` on the column
+is revoked from `ccn_app` and `household_profile_for(case_id)` is the only path: the
+household that wrote it, a provider **engaged** on a case that has **not ended**, and the
+operator.
+
+Note that a column `REVOKE` does not override a table-level `GRANT`. 0003 grants
+`SELECT ON ALL TABLES` to `ccn_app`, so 0034 has to revoke the table privilege and grant
+the columns back one at a time, generated from the catalogue. Any later migration that
+re-runs a table-wide grant on `cases` silently re-opens it; `tests/rls.test.ts` asserts
+both that the column has no grant and that every other column still does.
+
 ## I16 — row-level security does not apply to the role either application connects as
 
 **This is a finding, not a guarantee.** It is written here because it changes how every
