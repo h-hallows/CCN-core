@@ -13,13 +13,15 @@
  */
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { DbHandle } from '../src/db/client';
-import { expectRejection, insertReferral, seededDb } from '../src/testing/db';
+import {
+  expectRejection, insertReferral, providerIdByName, seededDb,
+} from '../src/testing/db';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   ASSIGNMENT_FIELDS, ASSIGNMENT_LOG_CORRECTION, ASSIGNMENT_LOG_INSERT,
-  BLOCKING_ASSIGNMENT_FIELDS, SKILLED, SKILLED_SQL_ARRAY, assignmentBlockedReason,
-  assignmentMissing,
+  BLOCKING_ASSIGNMENT_FIELDS, CHAPTER_7_TYPES, SKILLED, SKILLED_SQL_ARRAY,
+  assignmentBlockedReason, assignmentMissing, chapter7Applies,
   feeBasisOf, type AssignmentField, type AssignmentFieldDef,
 } from '../src/domain';
 
@@ -125,20 +127,158 @@ describe('the commit check — a referral cannot exist without its sheet', () =>
     expect(Number(row.n)).toBe(1);
   });
 
-  it('leaves a companion or personal care referral alone', async () => {
-    const kase = await one<{ id: string; provider_id: string }>(
-      `SELECT c.id, r.provider_id FROM cases c JOIN referrals r ON r.case_id = c.id
-        WHERE c.care NOT IN ('skilled_nursing','post_surgical','hospice_support') LIMIT 1`);
-    const disclosureId = await disclosureOn(kase.id);
-    const inserted = await db.transaction(async (tx) => {
+  /*
+   * This test used to assert the bug. "Leaves a companion or personal care referral
+   * alone" read the care type and nothing else, and passed because every provider on
+   * such a case in the seed happens not to be a nurse — so it asserted that
+   * § 1812.529 does not reach a non-skilled case, which is only true when the person
+   * referred is not a nurse. An RN on an overnight-newborn case is exactly the referral
+   * it waved through.
+   *
+   * Split in two. Who is referred is now named in each, and the case is built rather
+   * than found, because the seed cannot contain the combination the bug needed.
+   */
+  async function caseFor(
+    label: string,
+    care: string,
+    opts: { physician?: boolean } = {},
+  ): Promise<string> {
+    const h = await one<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area,
+                               cr_name, cr_address, physician_name)
+       VALUES ($1, 'Fixture DM', 'Daughter', 'Brentwood', 'Fixture CR',
+               '1 Fixture Way, Brentwood, CA', $2)
+       RETURNING id`,
+      [label, opts.physician === false ? null : 'Dr Fixture']);
+    const c = await one<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status, starts_on, fee_pct)
+       VALUES ($1, $2::care_type, 'routine', 'matching',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date, 18)
+       RETURNING id`, [h.id, care]);
+    return c.id;
+  }
+
+  async function referWithoutSheet(caseId: string, providerName: string): Promise<string> {
+    const providerId = await providerIdByName(db, providerName);
+    return db.transaction(async (tx) => {
+      const [tl] = await tx.query<{ id: string }>(
+        `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+         VALUES ($1, 'disclosure', 'operator', 'fixture', $2) RETURNING id`,
+        [caseId, providerId]);
+      const [d] = await tx.query<{ id: string }>(
+        `INSERT INTO disclosures
+           (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+            for_provider_id, nurse_disclosure_sent_on, nurse_disclosure_method)
+         VALUES ($1, $2, 'Fixture DM', 'operator', 'phone',
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3,
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date, 'phone')
+         RETURNING id`, [caseId, tl!.id, providerId]);
       const [row] = await tx.query<{ id: string }>(
         `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
          VALUES ($1, $2, $3, 'operator') RETURNING id`,
-        [kase.id, kase.provider_id, disclosureId]);
+        [caseId, providerId, d!.id]);
       return row!.id;
     });
+  }
+
+  it('leaves a companion referral of someone who is not a nurse alone', async () => {
+    const caseId = await caseFor('§ 1812.529 — companion, companion provider', 'companion');
+    const inserted = await referWithoutSheet(caseId, 'Jean Mbeki');
     const row = await one<{ n: string }>(
       `SELECT count(*) AS n FROM assignment_log WHERE referral_id = $1`, [inserted]);
+    expect(Number(row.n)).toBe(0);
+  });
+
+  it('demands the sheet for a nurse referred for care nobody calls skilled', async () => {
+    // PERMITTED allows an RN for overnight newborn care, and `overnight_newborn` is
+    // not in SKILLED. Before 0029 this referral went in with no § 1812.529 entry.
+    for (const [care, nurse] of [
+      ['overnight_newborn', 'Imelda Santoyo'],
+      ['companion', 'Danielle Whitfield'],
+      ['personal_care', 'Alma Reyes'],
+      ['respite', 'Marisol Aguirre'],
+    ] as const) {
+      const caseId = await caseFor(`§ 1812.529 — ${care}, ${nurse}`, care);
+      const message = await expectRejection(
+        () => referWithoutSheet(caseId, nurse), /1812\.529/);
+      expect(message, `${nurse} on ${care}`).toMatch(/assignment log/i);
+    }
+  });
+
+  it('demands the physician for a nurse referred for care nobody calls skilled', async () => {
+    const caseId = await caseFor(
+      '§ 1812.524 — overnight newborn, RN, no physician', 'overnight_newborn',
+      { physician: false });
+    await expectRejection(
+      () => referWithoutSheet(caseId, 'Imelda Santoyo'), /1812\.524/);
+  });
+
+  it('leaves the physician alone for a CNA on the same care type', async () => {
+    const caseId = await caseFor(
+      '§ 1812.524 — overnight newborn, CNA, no physician', 'overnight_newborn',
+      { physician: false });
+    const inserted = await referWithoutSheet(caseId, 'Yolanda Brooks');
+    expect(inserted).toBeTruthy();
+  });
+
+  it('arms the residence disclosure for a nurse on care nobody calls skilled', async () => {
+    const caseId = await caseFor(
+      '§ 1812.533(b)(4) — overnight newborn, RN', 'overnight_newborn');
+    const providerId = await providerIdByName(db, 'Imelda Santoyo');
+    const tl = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture', $2) RETURNING id`,
+      [caseId, providerId]);
+    const d = await one<{ nurse_disclosure_required: boolean }>(
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3)
+       RETURNING nurse_disclosure_required`, [caseId, tl.id, providerId]);
+    expect(d.nurse_disclosure_required).toBe(true);
+  });
+
+  it('arms it for a non-nurse on a case that is skilled', async () => {
+    // The other half of the predicate. 0027 read the provider only, so a skilled case
+    // referred to a CNA armed nothing.
+    const caseId = await caseFor('§ 1812.533(b)(4) — hospice, CNA', 'hospice_support');
+    const providerId = await providerIdByName(db, 'Yolanda Brooks');
+    const tl = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture', $2) RETURNING id`,
+      [caseId, providerId]);
+    const d = await one<{ nurse_disclosure_required: boolean }>(
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3)
+       RETURNING nurse_disclosure_required`, [caseId, tl.id, providerId]);
+    expect(d.nurse_disclosure_required).toBe(true);
+  });
+
+  it('leaves all three alone for a CNA on overnight newborn care', async () => {
+    const caseId = await caseFor('outside ch.7 — overnight newborn, CNA', 'overnight_newborn');
+    const providerId = await providerIdByName(db, 'Yolanda Brooks');
+    const tl = await one<{ id: string }>(
+      `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
+       VALUES ($1, 'disclosure', 'operator', 'fixture', $2) RETURNING id`,
+      [caseId, providerId]);
+    const d = await one<{ id: string; nurse_disclosure_required: boolean }>(
+      `INSERT INTO disclosures
+         (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
+          for_provider_id)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3)
+       RETURNING id, nurse_disclosure_required`, [caseId, tl.id, providerId]);
+    expect(d.nurse_disclosure_required).toBe(false);
+
+    const ref = await one<{ id: string }>(
+      `INSERT INTO referrals (case_id, provider_id, disclosure_id, referred_by)
+       VALUES ($1, $2, $3, 'operator') RETURNING id`, [caseId, providerId, d.id]);
+    const row = await one<{ n: string }>(
+      `SELECT count(*) AS n FROM assignment_log WHERE referral_id = $1`, [ref.id]);
     expect(Number(row.n)).toBe(0);
   });
 
@@ -150,18 +290,77 @@ describe('the commit check — a referral cannot exist without its sheet', () =>
     for (const care of SKILLED) expect(SKILLED_SQL_ARRAY).toContain(`'${care}'`);
   });
 
-  it('uses the same three care types the physician trigger and SKILLED use', () => {
-    const sql = readFileSync(
-      join(MIGRATIONS, '0023_a_referral_without_a_log_sheet_is_not_a_referral.sql'), 'utf8');
-    const listed = [...sql.matchAll(/'(skilled_nursing|post_surgical|hospice_support)'/g)]
-      .map((m) => m[1]!);
-    expect([...new Set(listed)].sort()).toEqual([...SKILLED].sort());
+  /*
+   * The two definitions of "private duty nursing", read off disk and compared.
+   *
+   * This used to read 0023 and compare its `c.care IN (...)` list with SKILLED. 0029
+   * moved the decision into `chapter_7_applies(provider_type, care_type)` and gave it a
+   * provider half, so the comparison is now against that function's body — and it has
+   * to be, because a check that still reads 0023 would pass while the predicate the
+   * database actually runs drifted underneath it.
+   */
+  const CH7_SQL = readFileSync(
+    join(MIGRATIONS, '0029_chapter_7_follows_the_nurse.sql'), 'utf8');
 
-    // And nothing else: a fourth care type added to the trigger and not to SKILLED would
-    // mean referrals the database demands a sheet for and `assignmentMissing` waves past.
-    const careList = sql.match(/c\.care IN \(([^)]*)\)/s)?.[1] ?? '';
+  /** The function body, with comments stripped so an explanation is not read as code. */
+  function chapter7Body(): string {
+    const start = CH7_SQL.indexOf('CREATE OR REPLACE FUNCTION chapter_7_applies');
+    const end = CH7_SQL.indexOf('$$;', start);
+    expect(start, 'chapter_7_applies is not in 0029').toBeGreaterThan(-1);
+    return CH7_SQL.slice(start, end)
+      .split('\n').filter((l) => !l.trim().startsWith('--')).join('\n');
+  }
+
+  it('lists the same provider types in SQL as CHAPTER_7_TYPES', () => {
+    const body = chapter7Body();
+    const listed = [...body.matchAll(/p_type IN \(([^)]*)\)/g)]
+      .flatMap((m) => [...m[1]!.matchAll(/'([A-Za-z_]+)'/g)].map((t) => t[1]!));
+    expect(listed.sort()).toEqual([...CHAPTER_7_TYPES].sort());
+  });
+
+  it('lists the same care types in SQL as SKILLED', () => {
+    const body = chapter7Body();
+    const listed = [...body.matchAll(/p_care IN \(([^)]*)\)/gs)]
+      .flatMap((m) => [...m[1]!.matchAll(/'([a-z_]+)'/g)].map((t) => t[1]!));
+    expect(listed.sort()).toEqual([...SKILLED].sort());
+  });
+
+  it('agrees with chapter7Applies over every provider type and care type', async () => {
+    const types = await db.query<{ t: string }>(
+      `SELECT unnest(enum_range(NULL::provider_type))::text AS t`);
+    const cares = await db.query<{ c: string }>(
+      `SELECT unnest(enum_range(NULL::care_type))::text AS c`);
+    expect(types.length).toBeGreaterThan(0);
+    expect(cares.length).toBeGreaterThan(0);
+
+    // Every combination, plus the null-provider row, asked of both implementations.
+    const disagreements: string[] = [];
+    for (const { t } of [...types, { t: null as unknown as string }]) {
+      for (const { c } of cares) {
+        const [row] = await db.query<{ applies: boolean }>(
+          `SELECT chapter_7_applies($1::provider_type, $2::care_type) AS applies`, [t, c]);
+        const ts = chapter7Applies(t as never, c);
+        if (row!.applies !== ts) {
+          disagreements.push(`${t ?? 'null'} / ${c}: SQL ${row!.applies}, TS ${ts}`);
+        }
+      }
+    }
+    expect(disagreements, disagreements.join('\n')).toEqual([]);
+  });
+
+  it('still keys the physician trigger on cases by care type alone', () => {
+    /*
+     * Not an oversight. `assert_physician_for_skilled` fires on a `cases` status
+     * transition, where no provider has been chosen — so the care type is the only
+     * fact it has. 0029 adds the second gate on `referrals` instead of widening this
+     * one, and this assertion is here so that the next person to read the two triggers
+     * does not "fix" the first into something it cannot know.
+     */
+    const sql = readFileSync(join(MIGRATIONS, '0013_close_write_to_read_escalation.sql'), 'utf8');
+    const careList = sql.match(/NEW\.care IN \(([^)]*)\)/s)?.[1] ?? '';
     const inTrigger = [...careList.matchAll(/'([a-z_]+)'/g)].map((m) => m[1]!);
     expect(inTrigger.sort()).toEqual([...SKILLED].sort());
+    expect(CH7_SQL).toContain('CREATE TRIGGER trg_physician_for_referral');
   });
 });
 
@@ -295,6 +494,7 @@ describe('the field list accounts for the whole table', () => {
 describe('what counts as missing', () => {
   const complete = {
     care: 'skilled_nursing',
+    providerType: 'RN' as const,
     patientName: 'Howard Abernathy',
     patientAddress: '100 Oak Knoll Ave, Brentwood, CA',
     attendingPhysician: 'Dr. Lillian Okafor',
@@ -332,6 +532,7 @@ describe('what counts as missing', () => {
         attendingPhysician: row.physician_name,
         startsOn: row.starts_on,
         feePct: row.fee_pct,
+        providerType: null,
       }), `a referred nursing case reads as missing fields: ${row.cr_name}`).toEqual([]);
     }
   });
@@ -345,8 +546,44 @@ describe('what counts as missing', () => {
 
   it('asks for nothing at all outside Chapter 7', () => {
     expect(assignmentMissing({
-      care: 'companion', patientName: null, patientAddress: null,
-      attendingPhysician: null, startsOn: null, feePct: null,
+      care: 'companion', providerType: 'companion', patientName: null,
+      patientAddress: null, attendingPhysician: null, startsOn: null, feePct: null,
+    })).toEqual([]);
+    // A CNA on overnight newborn care is outside it too. The care type is not in
+    // SKILLED and a certified nursing assistant is not a nurse under Chapter 7.
+    expect(assignmentMissing({
+      care: 'overnight_newborn', providerType: 'CNA', patientName: null,
+      patientAddress: null, attendingPhysician: null, startsOn: null, feePct: null,
+    })).toEqual([]);
+  });
+
+  it('asks for the full sheet when a nurse is referred for care nobody calls skilled', () => {
+    /*
+     * The hole T03 exists for. PERMITTED allows an RN for overnight newborn care, and
+     * `overnight_newborn` is not in SKILLED — so keying on the care type switched off
+     * § 1812.529 for a registered nurse going into a house.
+     */
+    for (const providerType of ['RN', 'LVN'] as const) {
+      for (const care of ['overnight_newborn', 'companion', 'personal_care', 'respite']) {
+        expect(assignmentMissing({
+          care, providerType, patientName: null, patientAddress: null,
+          attendingPhysician: null, startsOn: null, feePct: null,
+        }), `${providerType} on ${care}`).toEqual([...BLOCKING_ASSIGNMENT_FIELDS]);
+      }
+    }
+  });
+
+  it('falls back to the care type when no provider has been chosen', () => {
+    // Null is "not yet known", not "not a nurse". A skilled case with no provider
+    // still needs the sheet; a companion case with no provider cannot be decided from
+    // here, and the gate on the referral is the one that decides it.
+    expect(assignmentMissing({
+      care: 'skilled_nursing', providerType: null, patientName: null,
+      patientAddress: null, attendingPhysician: null, startsOn: null, feePct: null,
+    })).toEqual([...BLOCKING_ASSIGNMENT_FIELDS]);
+    expect(assignmentMissing({
+      care: 'companion', providerType: null, patientName: null,
+      patientAddress: null, attendingPhysician: null, startsOn: null, feePct: null,
     })).toEqual([]);
   });
 
@@ -365,8 +602,8 @@ describe('what counts as missing', () => {
 
   it('names all of them at once, in the order the log sheet reads', () => {
     expect(assignmentMissing({
-      care: 'post_surgical', patientName: null, patientAddress: null,
-      attendingPhysician: null, startsOn: null, feePct: null,
+      care: 'post_surgical', providerType: 'RN', patientName: null,
+      patientAddress: null, attendingPhysician: null, startsOn: null, feePct: null,
     })).toEqual([...BLOCKING_ASSIGNMENT_FIELDS]);
   });
 

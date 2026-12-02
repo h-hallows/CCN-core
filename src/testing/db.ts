@@ -164,12 +164,17 @@ export async function insertReferral(
     nurseDisclosureDelivered?: boolean;
   },
 ): Promise<string> {
-  const { isSkilled } = await import('../domain/care');
+  const { chapter7Applies } = await import('../domain/care');
   const { ASSIGNMENT_LOG_INSERT, feeBasisOf } = await import('../domain/assignment');
   return handle.transaction(async (tx) => {
     const [kase] = await tx.query<{ care: string; fee_pct: string | null }>(
       `SELECT care, fee_pct FROM cases WHERE id = $1`, [input.caseId]);
     if (!kase) throw new Error(`insertReferral: no case ${input.caseId}`);
+    // The provider's type, not just the care type. 0029 keys § 1812.529 on
+    // chapter_7_applies, so an RN on a companion case needs the sheet and this helper
+    // has to produce the same referral the application would.
+    const [prov] = await tx.query<{ type: string }>(
+      `SELECT type::text AS type FROM providers WHERE id = $1`, [input.providerId]);
 
     const [tl] = await tx.query<{ id: string }>(
       `INSERT INTO timeline_entries (case_id, type, author, body, provider_id)
@@ -204,7 +209,7 @@ export async function insertReferral(
     );
     if (!ref) throw new Error('insertReferral: the referral did not insert');
 
-    if (isSkilled(kase.care)) {
+    if (chapter7Applies(prov?.type as never, kase.care)) {
       const basis = feeBasisOf(kase.fee_pct)
         // A fixture with no fee on the case still gets a truthful sheet rather than a
         // silent NOT NULL failure three frames away from the test that caused it.

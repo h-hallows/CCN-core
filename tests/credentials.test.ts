@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { DbHandle } from '../src/db/client';
+import { seededDb } from '../src/testing/db';
 import {
   credStatus, eligibility, needsReverification, requiredFor, worstRequiredStatus,
   type CredentialLike, type ProviderLike,
@@ -190,5 +192,88 @@ describe('a revoked credential proves nothing', () => {
     ] as never[], today);
     // The Live Scan is effectively missing, which ranks as expired.
     expect(worst).toBe('expired');
+  });
+});
+
+/**
+ * § 3.3 twice over: the matrix in TypeScript and the matrix in SQL.
+ *
+ * `REQUIRED` stays the place the rule is decided — a legal and diligence rule, changed
+ * by a reviewed code change rather than a settings toggle. Migration 0030 needed the
+ * same matrix in the database, because I12 had no trigger at all and was being enforced
+ * by two call sites agreeing to call `eligibility()`; T06 found them disagreeing.
+ *
+ * A second copy of a rule is a second rule unless something compares them. This asks
+ * both, for every provider type the enum has and both values of `transports`.
+ */
+describe('the credential matrix agrees with itself across SQL and TypeScript', () => {
+  let db: DbHandle;
+  beforeAll(async () => { db = await seededDb(); });
+
+  it('lists the same credentials for every provider type and transport flag', async () => {
+    const types = await db.query<{ t: ProviderLike['type'] }>(
+      // From the enum, not from a list in this file: a provider type added to the
+      // database and to REQUIRED but not to the SQL function must fail here.
+      `SELECT unnest(enum_range(NULL::provider_type))::text AS t`);
+    expect(types.length).toBeGreaterThan(0);
+
+    const problems: string[] = [];
+    for (const { t } of types) {
+      for (const transports of [false, true]) {
+        // unnest, not the array column: the driver hands an array back as its text
+        // literal, and comparing "{a,b}" with ['a','b'] fails character by character.
+        const rows = await db.query<{ c: string }>(
+          `SELECT unnest(required_credentials($1::provider_type, $2))::text AS c`,
+          [t, transports]);
+        const sql = rows.map((r) => r.c).sort();
+        const ts = [...requiredFor({ type: t, transports } as never)].sort();
+        if (sql.join(',') !== ts.join(',')) {
+          problems.push(
+            `${t} transports=${transports}: SQL [${sql.join(', ')}], TS [${ts.join(', ')}]`);
+        }
+      }
+    }
+    expect(problems, problems.join('\n')).toEqual([]);
+  });
+
+  it('agrees with eligibility() about who is lapsed, over every seeded provider', async () => {
+    /*
+     * The two implementations compared on real rows rather than on a matrix. The SQL
+     * side is `lapsed_required_credentials`, which 0030's trigger refuses on; the
+     * TypeScript side is `eligibility().blocking`. A provider the database would refuse
+     * to bench and the console would show as available is the shape of the whole I12
+     * problem.
+     */
+    const providers = await db.query<{
+      id: string; type: ProviderLike['type']; transports: boolean; status: string;
+    }>(
+      `SELECT id, type::text AS type, transports, status::text AS status
+         FROM providers WHERE deleted_at IS NULL`);
+    expect(providers.length).toBeGreaterThan(0);
+
+    const problems: string[] = [];
+    for (const p of providers) {
+      const lapsedRows = await db.query<{ c: string }>(
+        `SELECT unnest(lapsed_required_credentials($1))::text AS c`, [p.id]);
+      const creds = await db.query<{ type: string; expires_on: string | Date | null }>(
+        `SELECT type::text AS type, expires_on FROM credentials
+          WHERE provider_id = $1 AND deleted_at IS NULL`, [p.id]);
+
+      const sql = lapsedRows.map((r) => r.c).sort();
+      const ts = [...eligibility(
+        { type: p.type, transports: p.transports, status: p.status } as never,
+        creds.map((c): CredentialLike => ({
+          type: c.type as CredentialLike['type'],
+          expiresOn: c.expires_on === null
+            ? null
+            : formatISODate(civilLA(new Date(c.expires_on as string))),
+        })),
+        new Date(),
+      ).blocking].sort();
+      if (sql.join(',') !== ts.join(',')) {
+        problems.push(`${p.id}: SQL [${sql.join(', ')}], TS [${ts.join(', ')}]`);
+      }
+    }
+    expect(problems, problems.join('\n')).toEqual([]);
   });
 });

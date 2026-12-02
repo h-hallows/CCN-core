@@ -413,6 +413,16 @@ describe('W7 — what the client portal may read', () => {
       [caseId])).id;
 
     // A referral on this household's case, and one on somebody else's.
+    //
+    // `providerId` is an RN, and 0029 keys § 1812.524 on the referred provider rather
+    // than the care type — so referring a nurse needs an ordering physician on the
+    // household record whatever the case is called. These fixtures are about what RLS
+    // lets a household read, so they make the referral lawful rather than route around
+    // the gate.
+    await db.query(
+      `UPDATE households SET physician_name = coalesce(physician_name, 'Dr RLS Fixture')
+        WHERE id IN ($1, $2)`, [householdId, otherHouseholdId]);
+
     ownReferralId = await insertReferral(db, { caseId, providerId });
 
     const otherCase = await one<{ id: string }>(
@@ -497,12 +507,24 @@ describe('W7 — what the client portal may read', () => {
  */
 describe('W7 — a household can still name the person in its house', () => {
   let engagedId: string;
+  let engagedName: string;
   let strangerId: string;
   let withdrawnListId: string;
 
   beforeAll(async () => {
-    engagedId = (await one<{ id: string }>(
-      `SELECT id FROM providers WHERE full_name = 'Grace Okonkwo'`)).id;
+    /*
+     * Somebody who may lawfully be on a bench. It was Grace Okonkwo, whose TB clearance
+     * has expired — incidental to what this suite tests, and since 0030 the database
+     * refuses to put her on one at all, which is I12 working. The name is read back
+     * rather than written in, so the assertion cannot drift from the fixture.
+     */
+    const engaged = await one<{ id: string; full_name: string }>(
+      `SELECT id, full_name FROM providers
+        WHERE status = 'active' AND deleted_at IS NULL
+          AND array_length(lapsed_required_credentials(id), 1) IS NULL
+        ORDER BY full_name LIMIT 1`);
+    engagedId = engaged.id;
+    engagedName = engaged.full_name;
     /*
      * A provider created here, rather than one picked out of the seed.
      *
@@ -542,7 +564,7 @@ describe('W7 — a household can still name the person in its house', () => {
       tx.query<{ full_name: string }>(
         `SELECT full_name FROM providers WHERE id = $1`, [engagedId]));
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.full_name).toBe('Grace Okonkwo');
+    expect(rows[0]!.full_name).toBe(engagedName);
   });
 
   it('cannot see the bench row itself, which is still withdrawn', async () => {

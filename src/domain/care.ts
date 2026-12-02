@@ -5,7 +5,9 @@
  * client portal and the console must describe the same thing with the same words. A
  * second copy of CARE_LABEL is how "Post-surgical" becomes "Post surgical" on one page.
  */
-import type { CareType, CaseStatusValue, UrgencyValue, EndReasonValue } from '../schema';
+import type {
+  CareType, CaseStatusValue, ProviderType, UrgencyValue, EndReasonValue,
+} from '../schema';
 
 export const CARE_LABEL: Record<CareType, string> = {
   companion: 'Companion',
@@ -26,6 +28,42 @@ export const SKILLED: readonly CareType[] =
 
 export function isSkilled(care: string): boolean {
   return (SKILLED as readonly string[]).includes(care);
+}
+
+/**
+ * The provider types Chapter 7 attaches to regardless of what the case is called.
+ *
+ * §§ 1812.524–1812.533 govern a nurses' registry. The obligations are about referring a
+ * nurse: the physician's order (§ 1812.524), the assignment log (§ 1812.529), the
+ * residence disclosure (§ 1812.533(b)(4)). None of them says "unless the case was filed
+ * as companionship".
+ */
+export const CHAPTER_7_TYPES: readonly ProviderType[] = ['RN', 'LVN'] as const;
+
+/**
+ * Whether Chapter 7 applies — by who was referred, not by what the case is called.
+ *
+ * `PERMITTED` in domain/match.ts allows an RN or LVN for companionship, personal care,
+ * respite and overnight newborn care, and correctly: a registered nurse may sit with
+ * somebody. But every Chapter 7 gate in the system keyed on the care type instead, and
+ * none of those four is in `SKILLED`. So an RN referred for overnight newborn care got
+ * no § 1812.529 log sheet, no § 1812.524 physician check and no residence disclosure —
+ * three statutory obligations switched off by the word on the case file.
+ *
+ * `providerType` is null where no provider has been chosen yet. Then the care type is
+ * all there is to go on, which is why the gate on `cases` can only ever be the first of
+ * two: the second is on the referral, where the person is known. `chapter_7_applies()`
+ * in SQL (migration 0029) is this same predicate, and tests/assignment.test.ts fails if
+ * they part company.
+ */
+export function chapter7Applies(
+  providerType: ProviderType | null | undefined,
+  care: string,
+): boolean {
+  if (providerType && (CHAPTER_7_TYPES as readonly string[]).includes(providerType)) {
+    return true;
+  }
+  return isSkilled(care);
 }
 
 export const URGENCY_LABEL: Record<UrgencyValue, string> = {

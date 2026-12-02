@@ -32,7 +32,8 @@
  * agreed to, or a service date defaulted to today because the household never said,
  * would be exactly the false entry the section names.
  */
-import { SKILLED, isSkilled } from './care';
+import type { ProviderType } from '../schema';
+import { SKILLED, chapter7Applies, isSkilled } from './care';
 import { asISODate } from './dates';
 
 
@@ -122,6 +123,16 @@ export const BLOCKING_ASSIGNMENT_FIELDS: readonly AssignmentField[] =
 /** The facts a log sheet is written from, as they sit on the household and the case. */
 export interface AssignmentFacts {
   care: string;
+  /**
+   * The provider being referred, where one has been chosen. `null` means not yet.
+   *
+   * Required rather than optional, deliberately. Chapter 7 attaches to the nurse, not
+   * to the care type, and this function used to take the care type alone — so an RN on
+   * an overnight-newborn case reported nothing missing and the log sheet § 1812.529
+   * requires was never asked for. Making every caller write `null` is the point: a
+   * caller that does not know who is being referred should have to say so.
+   */
+  providerType: ProviderType | null;
   patientName: string | null | undefined;
   patientAddress: string | null | undefined;
   attendingPhysician: string | null | undefined;
@@ -161,14 +172,17 @@ export function feeBasisOf(feePct: number | string | null | undefined): string |
 /**
  * Which § 1812.529 entries cannot be filled from these facts.
  *
- * Empty for a care type outside Chapter 7: the log is the nurses' registry obligation,
- * and a companion referral has no attending physician to name. `isSkilled` decides it,
- * and `tests/assignment.test.ts` fails if that list and the one the constraint trigger
- * uses in SQL ever part company — two definitions of "private duty nursing" would mean
- * referrals the trigger demands a log sheet for and this check waves through.
+ * Empty for a referral outside Chapter 7: the log is the nurses' registry obligation,
+ * and a companion referral has no attending physician to name. `chapter7Applies`
+ * decides it, and `tests/assignment.test.ts` fails if this and the SQL predicate the
+ * constraint trigger uses ever part company — two definitions of "private duty nursing"
+ * would mean referrals the trigger demands a log sheet for and this check waves through.
+ *
+ * It was `isSkilled(facts.care)`, which is the care-type half only. An RN referred for
+ * overnight newborn care is inside Chapter 7 and was reported as needing nothing.
  */
 export function assignmentMissing(facts: AssignmentFacts): AssignmentField[] {
-  if (!isSkilled(facts.care)) return [];
+  if (!chapter7Applies(facts.providerType, facts.care)) return [];
   const missing: AssignmentField[] = [];
   if (!present(facts.patientName)) missing.push('patient_name');
   if (!present(facts.patientAddress)) missing.push('patient_address');

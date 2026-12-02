@@ -133,18 +133,87 @@ describe('§ 3.2 the staleness view', () => {
     expect(rows[0]!.appears_available).toBe(true);
   });
 
-  it('marks a provider with a lapsed credential unavailable', async () => {
-    const lapsed = await providerIdByName(db, 'Grace Okonkwo');
+  it('marks a provider whose credential lapsed after publication unavailable', async () => {
+    /*
+     * The fixture now does what the view is FOR, which it did not before.
+     *
+     * It used to publish Grace Okonkwo — already expired — straight onto the bench, and
+     * since 0030 the database refuses that outright: I12 says an ineligible provider
+     * cannot reach a bench, and before 0030 nothing enforced it, so the fixture could
+     * build a state the registry is not allowed to be in.
+     *
+     * The view exists for the other case, which is real and cannot be prevented: a
+     * bench published on Monday holding somebody whose clearance lapses on Tuesday.
+     * So: publish while eligible, then expire the credential, then read the view.
+     */
+    /*
+     * Built here, not taken from the seed. The credential has to be expired partway
+     * through this test, and every test file in this package shares one database — so
+     * expiring a seeded provider's TB clearance would leave them ineligible for every
+     * later fixture that picks them, in a different file, for an unrelated reason.
+     */
+    const [prov] = await db.query<{ id: string }>(
+      `INSERT INTO providers (full_name, type, status, transports, areas, availability,
+                              specialties, languages)
+       VALUES ('Lapses Mid-Test, CNA', 'CNA', 'active', false,
+               ARRAY['Brentwood'], ARRAY['AM'], ARRAY[]::text[], ARRAY['English'])
+       RETURNING id`);
+    const lapsed = prov!.id;
+    for (const type of ['cna_cert', 'tb_clearance', 'cpr_bls', 'live_scan']) {
+      await db.query(
+        `INSERT INTO credentials
+           (provider_id, type, expires_on, verified_on, verified_by, verification_source)
+         VALUES ($1, $2::credential_type,
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date + 180,
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date, 'test',
+                 'test fixture')`,
+        [lapsed, type],
+      );
+    }
+    expect(
+      await db.query(`SELECT 1 FROM unnest(lapsed_required_credentials($1)) LIMIT 1`, [lapsed]),
+      'the fixture must start from an eligible provider',
+    ).toEqual([]);
+
     await db.query(
       `INSERT INTO published_shortlist_items (shortlist_id, provider_id, position)
        VALUES ($1, $2, 2)`,
       [shortlistId, lapsed],
     );
-    const rows = await db.query<{ appears_available: boolean }>(
+
+    const before = await db.query<{ appears_available: boolean }>(
       `SELECT appears_available FROM v_shortlist_items_client WHERE provider_id = $1`,
       [lapsed],
     );
-    expect(rows[0]!.appears_available).toBe(false);
+    expect(before[0]!.appears_available).toBe(true);
+
+    await db.query(
+      `UPDATE credentials
+          SET expires_on = (now() AT TIME ZONE 'America/Los_Angeles')::date - 1
+        WHERE provider_id = $1 AND type = 'tb_clearance' AND deleted_at IS NULL`,
+      [lapsed],
+    );
+
+    const after = await db.query<{ appears_available: boolean }>(
+      `SELECT appears_available FROM v_shortlist_items_client WHERE provider_id = $1`,
+      [lapsed],
+    );
+    expect(after[0]!.appears_available).toBe(false);
+  });
+
+  it('refuses to publish somebody who is already ineligible', async () => {
+    // What the view could never do, and 0030 does. Grace Okonkwo's TB clearance
+    // expired, so she may not reach a bench at all — the household never sees a greyed
+    // row, because the row is never written.
+    const already = await providerIdByName(db, 'Grace Okonkwo');
+    await expectRejection(
+      () => db.query(
+        `INSERT INTO published_shortlist_items (shortlist_id, provider_id, position)
+         VALUES ($1, $2, 3)`,
+        [shortlistId, already],
+      ),
+      /I12: .* missing or expired/,
+    );
   });
 
   it('exposes no credential detail — a household has no business seeing the reason', async () => {
@@ -181,14 +250,32 @@ describe('§ 3.3 public intake creates no live record', () => {
   });
 
   it('leaves the live record counts untouched', async () => {
-    const [row] = await db.query<{ households: string; providers: string; cases: string }>(
-      `SELECT (SELECT count(*) FROM households)::text AS households,
-              (SELECT count(*) FROM providers)::text  AS providers,
-              (SELECT count(*) FROM cases)::text      AS cases`,
+    /*
+     * A delta around the insert, not the seed's absolute counts.
+     *
+     * This asserted households=12, providers=18, cases=12 — the whole database, from
+     * one test in one file, while every file in this package shares one PGlite. Any
+     * fixture anywhere that inserted a provider broke it, and rls.test.ts already
+     * inserts one; it passed only because that file happened to run afterwards. The
+     * claim being made is that a public enquiry creates no live record, and that is a
+     * statement about this insert, so it is measured around this insert.
+     */
+    const counts = async () => {
+      const [row] = await db.query<{ households: string; providers: string; cases: string }>(
+        `SELECT (SELECT count(*) FROM households)::text AS households,
+                (SELECT count(*) FROM providers)::text  AS providers,
+                (SELECT count(*) FROM cases)::text      AS cases`,
+      );
+      return row!;
+    };
+
+    const before = await counts();
+    await db.query(
+      `INSERT INTO inquiries (name, phone, care_type, area, urgency, message)
+       VALUES ('Counts Fixture', '(310) 555-0000', 'companion', 'Brentwood', 'routine',
+               'Does an enquiry make a household?')`,
     );
-    expect(row!.households).toBe('12');
-    expect(row!.providers).toBe('18');
-    expect(row!.cases).toBe('12');
+    expect(await counts()).toEqual(before);
   });
 });
 
@@ -316,5 +403,174 @@ describe('row level security covers the new tables too', () => {
         WHERE n.nspname = current_schema() AND c.relkind = 'r' AND NOT c.relrowsecurity`,
     );
     expect(rows.map((r) => r.relname)).toEqual([]);
+  });
+});
+
+/**
+ * I12 at the database, which it has never been before.
+ *
+ * `published_shortlist_items` carried no trigger. `providers.status = 'do_not_refer'`
+ * was read by no SQL in the schema, `households.blocked_provider_ids` only in
+ * TypeScript, and the one backstop — `appears_available` on the client view — is
+ * expired-only and advisory, so `SELECT *` carries it past any query that does not test
+ * it. The invariant whose wording is "no override exists, for any role" was two call
+ * sites agreeing to call the same function, and T06 found them disagreeing.
+ *
+ * Each of these inserts straight into the table. That is the point: the refusal has to
+ * hold where the application is not.
+ */
+describe('I12 — an ineligible provider cannot reach a bench', () => {
+  let listId: string;
+  let position = 10;
+
+  async function bench(providerId: string): Promise<unknown> {
+    position += 1;
+    return db.query(
+      `INSERT INTO published_shortlist_items (shortlist_id, provider_id, position)
+       VALUES ($1, $2, $3)`,
+      [listId, providerId, position],
+    );
+  }
+
+  /** A provider with every required credential on file and none of them lapsed. */
+  async function eligibleProvider(
+    name: string,
+    opts: { type?: string; transports?: boolean; status?: string } = {},
+  ): Promise<string> {
+    const [prov] = await db.query<{ id: string }>(
+      `INSERT INTO providers (full_name, type, status, transports, areas, availability,
+                              specialties, languages)
+       VALUES ($1, $2::provider_type, $3::provider_status, $4,
+               ARRAY['Brentwood'], ARRAY['AM'], ARRAY[]::text[], ARRAY['English'])
+       RETURNING id`,
+      [name, opts.type ?? 'CNA', opts.status ?? 'active', opts.transports ?? false],
+    );
+    const needed = await db.query<{ t: string }>(
+      // The matrix from the database, so the fixture cannot disagree with the gate
+      // about what "every required credential" means.
+      `SELECT unnest(required_credentials($1::provider_type, $2))::text AS t`,
+      [opts.type ?? 'CNA', opts.transports ?? false],
+    );
+    for (const { t } of needed) {
+      await db.query(
+        `INSERT INTO credentials
+           (provider_id, type, expires_on, verified_on, verified_by, verification_source)
+         VALUES ($1, $2::credential_type,
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date + 365,
+                 (now() AT TIME ZONE 'America/Los_Angeles')::date, 'test',
+                 'test fixture')`,
+        [prov!.id, t],
+      );
+    }
+    return prov!.id;
+  }
+
+  let fixtureCaseId: string;
+
+  beforeAll(async () => {
+    // Its own case. 0019 allows one live bench per case, and the seeded case this file
+    // uses already has one.
+    const [h] = await db.query<{ id: string }>(
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area)
+       VALUES ('I12 fixture household', 'Fixture DM', 'Daughter', 'Brentwood')
+       RETURNING id`);
+    const [c] = await db.query<{ id: string }>(
+      `INSERT INTO cases (household_id, care, urgency, status)
+       VALUES ($1, 'companion', 'routine', 'matching') RETURNING id`, [h!.id]);
+    fixtureCaseId = c!.id;
+
+    const [list] = await db.query<{ id: string }>(
+      `INSERT INTO published_shortlists (case_id, published_by, note)
+       VALUES ($1, 'operator', 'I12 fixture bench') RETURNING id`,
+      [fixtureCaseId],
+    );
+    listId = list!.id;
+  });
+
+  it('publishes somebody who is eligible', async () => {
+    const id = await eligibleProvider('I12 — eligible');
+    await bench(id);
+    const rows = await db.query(
+      `SELECT 1 FROM published_shortlist_items WHERE provider_id = $1`, [id]);
+    expect(rows).toHaveLength(1);
+  });
+
+  it('refuses a provider marked inactive', async () => {
+    const id = await eligibleProvider('I12 — inactive', { status: 'inactive' });
+    await expectRejection(() => bench(id), /is marked inactive/);
+  });
+
+  it('refuses a provider marked do not refer', async () => {
+    // The status no SQL in this schema had ever read.
+    const id = await eligibleProvider('I12 — do not refer', { status: 'do_not_refer' });
+    await expectRejection(() => bench(id), /is marked do_not_refer/);
+  });
+
+  it('refuses a provider the household has asked not to see', async () => {
+    const id = await eligibleProvider('I12 — blocked by household');
+    const [row] = await db.query<{ household_id: string }>(
+      `SELECT household_id FROM cases WHERE id = $1`, [fixtureCaseId]);
+    await db.query(
+      `UPDATE households SET blocked_provider_ids = blocked_provider_ids || $2::uuid
+        WHERE id = $1`, [row!.household_id, id]);
+    try {
+      await expectRejection(() => bench(id), /asked not to be referred/);
+    } finally {
+      await db.query(
+        `UPDATE households
+            SET blocked_provider_ids = array_remove(blocked_provider_ids, $2::uuid)
+          WHERE id = $1`, [row!.household_id, id]);
+    }
+  });
+
+  it('refuses a provider with a required credential missing', async () => {
+    const id = await eligibleProvider('I12 — missing credential');
+    await db.query(
+      `UPDATE credentials SET deleted_at = now()
+        WHERE provider_id = $1 AND type = 'live_scan'`, [id]);
+    await expectRejection(() => bench(id), /live_scan missing or expired/);
+  });
+
+  it('refuses a provider with a required credential expired', async () => {
+    const id = await eligibleProvider('I12 — expired credential');
+    await db.query(
+      `UPDATE credentials
+          SET expires_on = (now() AT TIME ZONE 'America/Los_Angeles')::date - 1
+        WHERE provider_id = $1 AND type = 'tb_clearance'`, [id]);
+    await expectRejection(() => bench(id), /tb_clearance missing or expired/);
+  });
+
+  it('refuses a transporting provider with no auto insurance', async () => {
+    /*
+     * The conditional half of the matrix, and the one T06 is about: `lib/portal.ts`
+     * passed `transports: false` as a literal, so a provider who drives a household's
+     * parent with neither auto insurance nor a licence on file passed the client
+     * portal's check. Every provider in the seed is transports=false, so the invented
+     * value and the real one agreed on all of them.
+     */
+    const id = await eligibleProvider('I12 — drives, uninsured', { transports: true });
+    await db.query(
+      `UPDATE credentials SET deleted_at = now()
+        WHERE provider_id = $1 AND type = 'auto_insurance'`, [id]);
+    await expectRejection(() => bench(id), /auto_insurance missing or expired/);
+  });
+
+  it('refuses a provider who has been removed from the registry', async () => {
+    const id = await eligibleProvider('I12 — deleted');
+    await db.query(`UPDATE providers SET deleted_at = now() WHERE id = $1`, [id]);
+    await expectRejection(() => bench(id), /removed from the registry/);
+  });
+
+  it('refuses on UPDATE as well as INSERT', async () => {
+    // Otherwise a bench row could be moved onto an ineligible provider afterwards,
+    // which is the same outcome by a different statement.
+    const good = await eligibleProvider('I12 — update, before');
+    const bad = await eligibleProvider('I12 — update, after', { status: 'do_not_refer' });
+    await bench(good);
+    await expectRejection(
+      () => db.query(
+        `UPDATE published_shortlist_items SET provider_id = $2 WHERE provider_id = $1`,
+        [good, bad]),
+      /is marked do_not_refer/);
   });
 });

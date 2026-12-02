@@ -11,7 +11,7 @@ import { applyMigrations, loadWorkspaceEnv } from './migrate';
 import { truncateAll } from '../testing/db';
 import { addDays, civilLA, formatISODate } from '../domain/dates';
 import { writtenStatementDueOn } from '../domain/businessDays';
-import { isSkilled } from '../domain/care';
+import { chapter7Applies } from '../domain/care';
 import { ASSIGNMENT_LOG_INSERT, feeBasisOf } from '../domain/assignment';
 import { ADVERTISING_LOG_INSERT } from '../domain/advertising';
 
@@ -730,7 +730,7 @@ async function seed(handle: DbHandle): Promise<void> {
             sc.status === 'active' || sc.status === 'ended' ? at : null],
         );
         if (!ref) throw new Error(`could not insert referral for ${h.displayName}`);
-        if (isSkilled(sc.care)) {
+        if (chapter7Applies(refProvider?.type ?? null, sc.care)) {
           const basis = feeBasisOf(sc.feePct ?? null);
           if (!basis) {
             throw new Error(
