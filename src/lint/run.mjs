@@ -30,7 +30,14 @@ if (targets.length === 0) {
  * regex, because `'https://x'` and `"/* not a comment *\/"` both defeat the regex version.
  */
 function stripComments(source, ext) {
-  if (ext === '.md') return source;                  // Markdown has no comment syntax here
+  /*
+   * Prose has no comment syntax, and pretending it does is worse than doing nothing: a
+   * bare `https://…` in a plain-text file reads as the start of a line comment, so the
+   * scanner would silently drop the rest of every line that carried a URL — and the
+   * statutory source files under `content/statutory/sources/` carry the Legislative
+   * Counsel URL they were transcribed from on purpose.
+   */
+  if (ext === '.md' || ext === '.txt') return source;
   let out = '';
   let i = 0;
   const n = source.length;
@@ -111,7 +118,7 @@ for (const target of targets) {
     }
 
     // Documentation names what it forbids, and the statutory texts quote the statute.
-    if (ext === '.md' || isStatutoryPath(rel)) continue;
+    if (ext === '.md' || ext === '.txt' || isStatutoryPath(rel)) continue;
     for (const hit of findIdentifierHits(text)) {
       const { line, col } = locate(text, hit.index);
       findings.push({

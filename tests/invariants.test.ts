@@ -897,6 +897,16 @@ describe('unvalidated constraints', () => {
      * Drift created here, so the assertion does not depend on another test having left
      * some. The subjectless disclosure belongs to a household this caller is not in, so
      * the owner counts it and the household must not.
+     *
+     * WHICH OF THE TWO CONTROLS THIS ACTUALLY TESTS. `v_unvalidated_constraint_violations`
+     * is `security_invoker = true` AND `unvalidated_constraint_violations()` is not
+     * SECURITY DEFINER, and it is easy to assume the first is what keeps a household out.
+     * It is not. A sabotage flipping the view to `security_invoker = false` left this
+     * test green: the view setting governs permission and policy on the view's own base
+     * relations — `pg_constraint`, `pg_class` — while the counting happens in dynamic SQL
+     * inside the function, which is checked against `current_user`, and that stays
+     * `ccn_app`. Making the function SECURITY DEFINER turns this red at 3 rows against 0.
+     * Both settings are right and only one of them is why.
      */
     const [h] = await db.query<{ id: string }>(
       `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area)
@@ -933,9 +943,22 @@ describe('unvalidated constraints', () => {
     expect(Number(owner[0]!.n), 'the owner cannot see the drift this test created')
       .toBeGreaterThan(0);
 
-    // A household in a different household's record entirely.
+    /*
+     * A household of its own, created here, rather than whichever one an unordered
+     * `SELECT … WHERE household_id <> $1 LIMIT 1` happened to return.
+     *
+     * That spelling was flaky, and the way it failed is the reason it is worth a
+     * paragraph: roughly one run in six it picked a household that owned a drifting
+     * disclosure of its own — left by another case in this file, legitimately visible
+     * to that household under its own policies — so the view returned 1 and the test
+     * read it as the queue leaking across the boundary. The assertion is that a caller
+     * sees no drift it does not own, and a fixture that owns nothing is the only
+     * subject that makes that unambiguous.
+     */
     const [other] = await db.query<{ id: string }>(
-      `SELECT household_id AS id FROM cases WHERE household_id <> $1 LIMIT 1`, [h!.id]);
+      `INSERT INTO households (display_name, dm_name, dm_relationship, cr_area)
+       VALUES ('Drift bystander', 'Bystander DM', 'Daughter', 'Brentwood')
+       RETURNING id`);
     const [user] = await db.query<{ id: string }>(
       `INSERT INTO users (email, display_name, role)
        VALUES ('validate-queue@example.com', 'queue fixture', 'household')
@@ -1009,6 +1032,52 @@ describe('the copy ruleset reaches what the statute reaches', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+
+  /**
+   * Plain text under a linted root is linted, and is not fed to the comment scanner.
+   *
+   * `LINTED_EXTENSIONS` was written from the extensions the two applications are made
+   * of, so `.txt` was absent and a directory of plain text dropped into `app/`,
+   * `components/`, `content/` or `lib/` was invisible to the ruleset. The first thing
+   * anybody put there was `content/statutory/sources/` — the statutory transcriptions,
+   * whose whole job is to hold wording the § 1812.5095(i)–(j) advertising bans must
+   * still reach.
+   *
+   * The second half matters as much as the first. The comment scanner reads `//` as the
+   * start of a line comment, and every one of those files carries the Legislative
+   * Counsel URL it was transcribed from. Run through it, the rest of each line
+   * containing a URL would be silently dropped — so a forbidden phrase sitting after
+   * one would pass. Both halves are planted here.
+   */
+  it('lints a .txt file under a linted root', () => {
+    const { ok, output } = lint({ 'sources/notice.txt': 'A fully bonded registry.\n' });
+    expect(ok, 'a .txt file was not linted at all').toBe(false);
+    expect(output).toContain('fully bonded');
+  });
+
+  it('does not read a URL in plain text as the start of a comment', () => {
+    const { ok, output } = lint({
+      'sources/civ.txt':
+        'Retrieved from https://leginfo.legislature.ca.gov/x — we are licensed.\n',
+    });
+    expect(
+      ok,
+      'the phrase after the URL was dropped: plain text went through the comment scanner',
+    ).toBe(false);
+    expect(output).toContain('we are licensed');
+  });
+
+  it('still allows the statutory terms in a .txt under content/statutory/', () => {
+    // The transcriptions contain "self-employed", "independent contractor", "home
+    // health agency" and "employee" because the statute does. The directory exception
+    // has to travel to plain text too, or the sources could not be stored at all.
+    const { ok, output } = lint({
+      'content/statutory/sources/civ.txt':
+        'The domestic worker may be your employee or an independent contractor, or a '
+        + 'self-employed private duty nurse, and this is not a home health agency.\n',
+    });
+    expect(ok, output).toBe(true);
+  });
 
   const BOND_AND_LICENCE = [
     'We are bonded and ready to help.',

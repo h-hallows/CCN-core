@@ -122,7 +122,13 @@ export function isStatutoryPath(relativePath) {
  * FOUR terms are in the texts because the legislature put them there, and the fourth is
  * the one a list written from memory leaves out. § 1812.5095(f)'s written statement
  * contains "independent contractor"; the § 1812.533(b)(4) residence disclosure contains
- * "self-employed" AND "home health agency"; both contain "employee".
+ * "home health agency"; both contain "employee"; and "self-employed" is the statute's
+ * own word for the subject of Chapter 7 — § 1812.524(a) defines a nursing service as the
+ * assignment of a "private duty, self-employed" nurse and (c) defines a private duty
+ * nurse as "a self-employed nurse", which is the definition § 1812.533(b)(4) incorporates
+ * by reference. Earlier remediation notes recorded that the word was not statutory and
+ * should be struck from the disclosure; `content/statutory/sources/civ-1812.524-533.txt`
+ * is why that is now checkable rather than remembered.
  *
  * "home health" is the one that matters most to get right in both directions. HSC
  * § 1726(c) exempts a registry from Home Health Agency licensure precisely because it is
@@ -249,4 +255,16 @@ export function findIdentifierHits(text) {
   return hits;
 }
 
-export const LINTED_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.md', '.json', '.sql']);
+/**
+ * Every text file under a linted root, not every file the build happens to compile.
+ *
+ * `.txt` was missing, and the gap had the shape this ruleset keeps finding: the set was
+ * written from the extensions the apps were made of, so a directory of plain text
+ * dropped into `app/`, `components/`, `content/` or `lib/` was unlinted — and the first
+ * thing anybody put there was the statutory source transcriptions, the files whose whole
+ * job is to hold wording the § 1812.5095(i)–(j) advertising bans must still reach.
+ * `.txt` and `.md` are prose and skip the comment scanner; see `stripComments`.
+ */
+export const LINTED_EXTENSIONS = new Set([
+  '.ts', '.tsx', '.js', '.jsx', '.mjs', '.md', '.txt', '.json', '.sql',
+]);

@@ -28,8 +28,17 @@ export const STATUTORY_VERSIONS = {
   oral: '1',
   /** The written statement that follows it within three business days. § 1812.5095(f). */
   written: '1',
-  /** The residence disclosure. § 1812.533(b)(4), counsel draft — question 8. */
-  nurses_registry: '0',
+  /**
+   * The residence disclosure. § 1812.533(b)(4), counsel draft — questions 8 and 19.
+   *
+   * At '1' from 2 December 2026: the first sentence now uses § 1812.533(b)(4)'s own
+   * phrase, "the services of a home health agency". Bumped although nothing was ever
+   * delivered at '0' — the status has been `draft` since the file was written and
+   * `isDeliverable` refuses it — because the rule is that wording changes bump the
+   * version, and a rule with an exception for "it did not matter this time" is how the
+   * one that did matter gets missed.
+   */
+  nurses_registry: '1',
   /** Where to complain about licensed nursing care. § 1812.533(b)(4), unfilled. */
   complaints: '0',
   /** The notice given to a provider. § 1812.5095(d), counsel draft — question 8. */
