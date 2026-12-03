@@ -43,10 +43,19 @@ COMMENT ON COLUMN timeline_entries.authored_by_id IS
 -- reading of it rather than a reconstruction: the four system values are the registry
 -- writing, and anything else cannot be attributed from here and is left NULL for the
 -- NOT VALID check to report.
+--
+-- `trg_tl_append_only` refuses every UPDATE on this table — 0001, `deny_mutation()`,
+-- the oldest guard in the schema — so this statement cannot run on a database that has
+-- timeline rows. Every database it has run on was empty at the time, where a row-level
+-- trigger on zero rows never fires. See the note in 0027 beside the same mistake.
+ALTER TABLE timeline_entries DISABLE TRIGGER trg_tl_append_only;
+
 UPDATE timeline_entries
    SET authored_by_role = 'operator'
  WHERE authored_by_role IS NULL
    AND author IN ('operator', 'intake', 'seed', 'test');
+
+ALTER TABLE timeline_entries ENABLE TRIGGER trg_tl_append_only;
 
 ALTER TABLE timeline_entries
   ADD CONSTRAINT timeline_entries_name_their_author

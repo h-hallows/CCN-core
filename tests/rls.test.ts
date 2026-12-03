@@ -1558,22 +1558,34 @@ describe('row-level security applies to the role it is asserted under', () => {
 
   it('enumerates every role that is exempt, so a fourth is a failure not a discovery', async () => {
     /*
-     * `postgres` is the connection role on both engines and is exempt on both — by
-     * SUPERUSER on PGlite, by BYPASSRLS on Supabase. That is the finding this block
-     * records rather than fixes; fixing it means a different DATABASE_URL.
+     * EXACTLY ONE EXEMPT ROLE, AND IT IS THE ONE THIS CONNECTION USES. That is the I16
+     * finding stated as an assertion rather than as a list of names: the role the
+     * application connects as is exempt — by SUPERUSER on PGlite, by BYPASSRLS on
+     * Supabase — and nothing else is. Fixing the exemption itself means a different
+     * DATABASE_URL, which NEXT.md carries with its ordering.
      *
-     * Supabase ships `supabase_admin`, `supabase_auth_admin` and others that are
-     * legitimately exempt and are not roles this application connects as. The list is
-     * therefore "what we have seen", and an unexpected name failing here is the point.
+     * NAMED ROLES WERE THE WRONG SPELLING, and a real Postgres said so. The list was
+     * `['postgres']`, which is the connection role on PGlite and on Supabase and is
+     * NOT the one on the Docker development instance or in CI's `postgres:16` service —
+     * both of those run as `ccn`, because that is what the compose file and the workflow
+     * create. So this test failed on the engine the invariants are supposed to be
+     * exercised against, and passed on the two where it was written.
+     *
+     * `current_user` at the top level is the connection's own role whatever it is
+     * called, so the assertion travels. Supabase's `supabase_admin` and friends are
+     * legitimately exempt and are not roles this application connects as.
      */
-    const EXEMPT = ['postgres'];
+    const [me] = await db.query<{ me: string }>(`SELECT current_user AS me`);
     const rows = await db.query<{ rolname: string }>(
       `SELECT rolname FROM pg_roles
         WHERE (rolsuper OR rolbypassrls)
           AND rolname NOT LIKE 'pg\\_%'
           AND rolname NOT LIKE 'supabase%'
         ORDER BY rolname`);
-    expect(rows.map((r) => r.rolname)).toEqual(EXEMPT);
+    expect(rows.map((r) => r.rolname)).toEqual([me!.me]);
+    // And the role the policies are asserted under is not one of them. Belt to the
+    // brace above, because this is the assertion all ninety of them rest on.
+    expect(rows.map((r) => r.rolname)).not.toContain('ccn_app');
   });
 
   it('the connection the application makes is one of the exempt ones, today', async () => {

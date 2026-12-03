@@ -46,12 +46,30 @@ CREATE INDEX disclosures_for_provider_idx ON disclosures (for_provider_id);
 -- the seed writes it, and so does referral.ts. Where even that is absent the row cannot
 -- be repaired, and is left for the NOT VALID check below to report rather than guessed
 -- at.
+--
+-- THE GUARD HAS TO STAND DOWN, AND THIS MIGRATION LEARNED THAT TWICE. `disclosure_guard`
+-- (0018) is an allow-list of six delivery fields: `for_provider_id` is not one, so this
+-- statement is refused outright on any database that has disclosure rows. The backfill
+-- 75 lines below this one brackets itself correctly and this one did not — which is
+-- exactly the kind of difference nothing notices, because on an EMPTY database the
+-- statement updates no rows and a row-level BEFORE UPDATE trigger never fires. PGlite is
+-- fresh every run, CI's Postgres service is fresh every run, and the Supabase database
+-- was fresh when the migration was applied to it. The failure needed a database with
+-- history, and the only one with any is the Docker development instance.
+--
+-- So this would have broken a replay onto a populated database — a restore from backup,
+-- or a migration applied a week later than the rest. `tests/migrationBackfills.test.ts`
+-- reads the guarded tables out of `pg_trigger` and refuses the next one of these.
+ALTER TABLE disclosures DISABLE TRIGGER trg_disclosure_guard;
+
 UPDATE disclosures d
    SET for_provider_id = t.provider_id
   FROM timeline_entries t
  WHERE t.id = d.timeline_id
    AND t.provider_id IS NOT NULL
    AND d.for_provider_id IS NULL;
+
+ALTER TABLE disclosures ENABLE TRIGGER trg_disclosure_guard;
 
 -- NOT VALID, for the reason 0021 and 0026 give: this constrains what may be written
 -- from here on. A pre-existing row with no recoverable provider is drift to be read off
