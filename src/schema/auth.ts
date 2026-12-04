@@ -1,7 +1,7 @@
 /** Spec § 3.8 and architecture spec § 3.4 — who may sign in, and as what. */
 import { check, index, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
-import { userRole } from './enums';
+import { sessionAudience, userRole } from './enums';
 import { households, referralPartners } from './households';
 import { providers } from './providers';
 
@@ -35,6 +35,15 @@ export const sessions = pgTable('sessions', {
   tokenHash: text('token_hash').notNull().unique(),
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  /**
+   * Which application minted it. Migration 0041.
+   *
+   * NOT NULL in the database and not supplied by either caller: a BEFORE INSERT trigger
+   * derives it from the user's role, which runs before NOT NULL is checked. That is
+   * what let the migration be applied to a running deployment before either application
+   * knew the column existed. A row whose audience disagrees with the role is refused.
+   */
+  audience: sessionAudience('audience').notNull(),
 });
 
 /**

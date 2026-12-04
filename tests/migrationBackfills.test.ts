@@ -103,33 +103,73 @@ describe('a backfill can run on a database that is not empty', () => {
     expect(guards.get('timeline_entries')).toContain('trg_tl_append_only');
   });
 
+/**
+ * Every mutating statement in one migration that runs with a guard armed.
+ *
+ * ONE COPY. The planted cases below used to re-implement this walk inline, so the
+ * detector was being checked against a second copy of itself written on the same
+ * afternoon — the exact shape `CCN-external: tests/statutory.test.ts` had to be rescued
+ * from. They call this now, so a change to the walk is a change to what the planted
+ * cases prove.
+ *
+ * Walked in order rather than matched, because the question is about STATE: which guards
+ * are standing at the moment a statement runs. A file may disable a trigger for one
+ * statement and re-enable it before the next.
+ */
+function unbracketed(
+  text: string,
+  guards: Map<string, Set<string>>,
+): { op: string; table: string; live: string[] }[] {
+  const found: { op: string; table: string; live: string[] }[] = [];
+  const standing = new Set<string>();
+
+  /*
+   * A trigger this file CREATES is not armed for the statements above its CREATE.
+   * `guards` is read from the finished schema, so without this the file that introduces
+   * a guard is judged as though it had always had one — and the fix it would demand is
+   * impossible, because `DISABLE TRIGGER` on a trigger that does not exist yet is an
+   * error. 0041 is the first migration to add a guard to a table it also backfills,
+   * which is how this came up.
+   *
+   * It loosens the rule in one direction only: before the CREATE, not after. A backfill
+   * placed AFTER its own CREATE TRIGGER still has to bracket — the case 0027 got wrong —
+   * and both halves are planted below.
+   */
+  const notYetCreated = new Set<string>();
+  for (const c of text.matchAll(/CREATE\s+TRIGGER\s+(\w+)[\s\S]*?\bON\s+(\w+)/gi)) {
+    notYetCreated.add(`${c[2]!.toLowerCase()}.${c[1]!.toLowerCase()}`);
+  }
+
+  const token = /ALTER\s+TABLE\s+(\w+)\s+(DISABLE|ENABLE)\s+TRIGGER\s+(\w+)|(UPDATE|DELETE\s+FROM)\s+(\w+)|CREATE\s+TRIGGER\s+(\w+)[\s\S]*?\bON\s+(\w+)/gi;
+
+  for (const m of text.matchAll(token)) {
+    if (m[1]) {
+      const key = `${m[1].toLowerCase()}.${m[3]!.toLowerCase()}`;
+      if (m[2]!.toUpperCase() === 'DISABLE') standing.add(key);
+      else standing.delete(key);
+      continue;
+    }
+    if (m[6]) {
+      notYetCreated.delete(`${m[7]!.toLowerCase()}.${m[6]!.toLowerCase()}`);
+      continue;
+    }
+    const table = m[5]!.toLowerCase();
+    const triggers = guards.get(table);
+    if (!triggers) continue;
+    const live = [...triggers].filter((t) => {
+      const key = `${table}.${t.toLowerCase()}`;
+      return !standing.has(key) && !notYetCreated.has(key);
+    });
+    if (live.length > 0) found.push({ op: m[4]!.toUpperCase(), table, live });
+  }
+  return found;
+}
+
   it('brackets every mutating backfill in a stand-down of that table\'s guard', () => {
     const offenders: string[] = [];
-
     for (const name of MIGRATION_NAMES) {
-      const text = sql(name);
-      /*
-       * Walked in order rather than matched, because the question is about STATE: which
-       * guards are standing at the moment a statement runs. A file may disable a trigger
-       * for one statement and re-enable it before the next.
-       */
-      const standing = new Set<string>();
-      const token = /ALTER\s+TABLE\s+(\w+)\s+(DISABLE|ENABLE)\s+TRIGGER\s+(\w+)|(UPDATE|DELETE\s+FROM)\s+(\w+)/gi;
-
-      for (const m of text.matchAll(token)) {
-        if (m[1]) {
-          const key = `${m[1].toLowerCase()}.${m[3]!.toLowerCase()}`;
-          if (m[2]!.toUpperCase() === 'DISABLE') standing.add(key);
-          else standing.delete(key);
-          continue;
-        }
-        const table = m[5]!.toLowerCase();
-        const triggers = guards.get(table);
-        if (!triggers) continue;
-        const live = [...triggers].filter((t) => !standing.has(`${table}.${t.toLowerCase()}`));
-        if (live.length > 0) {
-          offenders.push(`${name}: ${m[4]!.toUpperCase()} ${table} with ${live.join(', ')} still armed`);
-        }
+      for (const f of unbracketed(sql(name), guards)) {
+        offenders.push(`${name}: ${f.op} ${f.table} with ${f.live.join(', ')} still armed`);
       }
     }
 
@@ -144,35 +184,47 @@ describe('a backfill can run on a database that is not empty', () => {
 
   it('notices a statement that is not bracketed, so the walk is not vacuous', () => {
     /*
-     * The detector, planted. Without this the test above passes identically whether it
+     * The detector, planted. Without this the sweep above passes identically whether it
      * is reading state correctly or matching nothing at all — and "nothing at all" is
      * how it would read if a later migration spelled `UPDATE  disclosures` with two
      * spaces, or if `MIGRATION_NAMES` fell out of step with the directory.
      */
-    const planted = `
+    const found = unbracketed(`
       UPDATE disclosures SET for_provider_id = NULL;
       ALTER TABLE disclosures DISABLE TRIGGER trg_disclosure_guard;
       UPDATE disclosures SET for_provider_id = NULL;
       ALTER TABLE disclosures ENABLE TRIGGER trg_disclosure_guard;
       DELETE FROM timeline_entries;
-    `;
-    const standing = new Set<string>();
-    const found: string[] = [];
-    const token = /ALTER\s+TABLE\s+(\w+)\s+(DISABLE|ENABLE)\s+TRIGGER\s+(\w+)|(UPDATE|DELETE\s+FROM)\s+(\w+)/gi;
-    for (const m of planted.matchAll(token)) {
-      if (m[1]) {
-        const key = `${m[1].toLowerCase()}.${m[3]!.toLowerCase()}`;
-        if (m[2]!.toUpperCase() === 'DISABLE') standing.add(key); else standing.delete(key);
-        continue;
-      }
-      const table = m[5]!.toLowerCase();
-      const triggers = guards.get(table);
-      if (!triggers) continue;
-      if ([...triggers].some((t) => !standing.has(`${table}.${t.toLowerCase()}`))) {
-        found.push(`${m[4]!.toUpperCase()} ${table}`);
-      }
-    }
+    `, guards);
     // The first UPDATE and the DELETE; not the one between the DISABLE and the ENABLE.
-    expect(found).toEqual(['UPDATE disclosures', 'DELETE FROM timeline_entries']);
+    expect(found.map((f) => `${f.op} ${f.table}`))
+      .toEqual(['UPDATE disclosures', 'DELETE FROM timeline_entries']);
+  });
+
+  it('allows a backfill that runs before the guard is created', () => {
+    // 0041's shape, and the reason the walk had to learn about CREATE TRIGGER at all.
+    expect(unbracketed(`
+      ALTER TABLE sessions ADD COLUMN audience session_audience;
+      UPDATE sessions SET audience = 'portal';
+      CREATE TRIGGER trg_session_audience
+        BEFORE INSERT OR UPDATE ON sessions
+        FOR EACH ROW EXECUTE FUNCTION derive_session_audience();
+    `, guards)).toEqual([]);
+  });
+
+  it('still refuses a backfill that runs after the guard is created', () => {
+    /*
+     * The other half, and the one that matters: the loosening above must not become
+     * "a file that creates a trigger may do what it likes to that table". Same two
+     * statements, other order.
+     */
+    const found = unbracketed(`
+      CREATE TRIGGER trg_session_audience
+        BEFORE INSERT OR UPDATE ON sessions
+        FOR EACH ROW EXECUTE FUNCTION derive_session_audience();
+      UPDATE sessions SET audience = 'portal';
+    `, guards);
+    expect(found.map((f) => `${f.op} ${f.table}`)).toEqual(['UPDATE sessions']);
+    expect(found[0]!.live).toContain('trg_session_audience');
   });
 });

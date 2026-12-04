@@ -98,3 +98,14 @@ export const adMedium = pgEnum('ad_medium', [
   'website', 'directory', 'paid_search', 'paid_social', 'social_profile', 'signage',
   'print', 'broadcast', 'mail',
 ]);
+
+/**
+ * Migration 0041. Which application minted a session.
+ *
+ * `users` and `sessions` are shared by all four audiences and both applications, and a
+ * session row used to say nothing about who issued it — the boundary was one SQL
+ * predicate in the console and one line of TypeScript in the public platform. Two
+ * values, not four: the operator is the console and every other role is the portal, so
+ * a fifth role added later gets the portal, which is the safe direction.
+ */
+export const sessionAudience = pgEnum('session_audience', ['console', 'portal']);
