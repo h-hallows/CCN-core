@@ -210,16 +210,44 @@ What is actually protected today:
 | EXT rate limiter and operator notifications | No. Deliberate; see their call sites. |
 | REG, everywhere | **No.** 112 call sites on the owner's handle. |
 
-The fix is an application role that does not bypass, which is infrastructure rather than a
-migration: a Postgres role, its GRANTs, and a different `DATABASE_URL`. `ccn_app` as it
-stands cannot be it — the console writes to tables it has no GRANT on, `sessions` among
-them, and this file forbids adding `DELETE` grants to it. Doing it properly means a third
-role between the two, and it needs to be verified against the live console rather than
-inferred. `withRole()` in `src/db/withRole.ts` is the tool it will be built from.
+The fix is an application role that does not bypass. `ccn_app` cannot be it — the console
+writes to tables it has no GRANT on, `sessions` among them, and this file forbids adding
+`DELETE` grants to it, because it is the role the public front door runs as. So it takes a
+third role between the two.
 
-Until then: **the console's authorization is its own code, not the database's.**
-`requireOperator()` is the control, and the policy matrix behind it is defence in depth
-that is currently switched off for that connection.
+**That role now exists: `ccn_console`, migration 0040.** No superuser, no `BYPASSRLS`,
+NOLOGIN, `SELECT/INSERT/UPDATE` on every table, `DELETE` on `sessions` alone — the
+console's only three deletes, two in `apps/registry/lib/auth.ts` and one in
+`lib/domain/portalAccess.ts` — and no `TRUNCATE` anywhere, which matters because
+migration 0031 exists for truncate being a deletion the DELETE triggers never see.
+`withRole(handle, 'ccn_console', operatorClaims(), …)` sets the claim and drops the role
+together, so the operator policies decide the rows and the GRANTs decide the tables.
+`CCN-core: tests/consoleRole.test.ts` is its specification: it proves the role reads
+normally with the operator claim, reads **nothing** without it, and is refused a `DELETE`
+on `disclosures` — each sabotage-verified, and the no-claim case is the one that proves
+the policies bite, since the same statement on the owner's connection returns rows.
+
+A note on NEXT.md, which proposed `GRANT DELETE ON TABLE sessions TO ccn_app` instead.
+That contradicts this file. This file is the senior document and the contradiction is
+recorded in both rather than resolved in whichever direction a later reader opens first:
+a DELETE granted to `ccn_app` is a DELETE reachable from the public platform's
+unauthenticated intake path, which is a different blast radius from the same statement in
+the console.
+
+**What is still owed, and it is the larger half.** Nothing passes `'ccn_console'` yet. The
+console's 112 `getDb()` call sites run on the owner's handle, so **the console's
+authorization is still its own code, not the database's** — `requireOperator()` is the
+control and the matrix behind it is defence in depth that is switched off for that
+connection. The ordering is why the role shipped alone: wrappers first, then
+`DATABASE_URL`, because a constrained `DATABASE_URL` before the wrappers means the console
+reads nothing, and after them means it reads what the policies allow. Both are verifiable
+against the live console in one sitting and neither should be guessed at.
+
+Also deliberate: core v0.12.0 carries this migration and **neither application has been
+re-pinned to it.** Each app's `MIGRATION_NAMES` is what `/api/health` compares the
+database against, so re-pinning before the migration is applied to the deployed database
+would make both health endpoints report `schema: pending` and answer 503. Apply it, then
+re-pin.
 
 ## Rules for contributors
 

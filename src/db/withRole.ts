@@ -23,12 +23,28 @@
  *     table the role was never granted is refused before any policy is consulted. That
  *     is right for an unauthenticated or household-facing path.
  *
- *   - The operator is NOT a Postgres role. `is_operator()` reads the claim, and the
- *     console connects as the table owner — which is still subject to policy, because
- *     0003 applies `FORCE ROW LEVEL SECURITY` to every table. So for operator work the
- *     claim alone is the lever, and `SET LOCAL ROLE ccn_app` would be wrong: the console
- *     writes to tables `ccn_app` has no GRANT on, including `sessions`, which it must
- *     delete from to revoke portal access.
+ *   - The operator is NOT a Postgres role. `is_operator()` reads the claim, so
+ *     `'operator'` sets the claim and changes no role at all.
+ *
+ *     THIS USED TO SAY the console "connects as the table owner — which is still subject
+ *     to policy, because 0003 applies FORCE ROW LEVEL SECURITY to every table", and that
+ *     is wrong on the database this ships on. FORCE makes an OWNER subject to policy; it
+ *     does nothing about `rolbypassrls`, and on the deployed Supabase database the
+ *     connecting role has it. So `'operator'` alone leaves every policy inert, and has
+ *     done since the first deployment. INVARIANTS.md I16 and `tests/rls.test.ts` carry
+ *     the detail. The sentence was not a typo — it was the reason nobody looked for this
+ *     for weeks, which is why it is corrected here in place rather than deleted.
+ *
+ *   - `ccn_console` (migration 0040) is what `'operator'` should have been paired with
+ *     all along: a role with neither exemption, granted SELECT/INSERT/UPDATE on every
+ *     table and DELETE on `sessions` alone — which is why it exists rather than reusing
+ *     `ccn_app`, whose grants stop short of what the console writes and which
+ *     INVARIANTS.md forbids giving DELETE to, since it is the role the public front door
+ *     runs as. Passing it sets the claim AND drops the role, so the operator policies
+ *     decide the rows and the GRANTs decide the tables.
+ *
+ *     Nothing in the console passes it yet. Its 112 call sites run on the owner's handle,
+ *     and moving them is verifiable against the live console rather than inferrable.
  *
  * `SET LOCAL` and `set_config(..., true)`, both scoped to the transaction, so nothing
  * leaks onto the next request sharing the connection. That is not a theoretical concern:
@@ -38,8 +54,17 @@
 import type { DbHandle, Tx } from './client';
 import type { Claims } from './client';
 
-/** Who the statements run as. See the note above on why these two differ. */
-export type RoleName = 'operator' | 'ccn_app';
+/** Who the statements run as. See the note above on why these differ. */
+export type RoleName = 'operator' | 'ccn_app' | 'ccn_console';
+
+/**
+ * The roles that are an actual `SET LOCAL ROLE`, as opposed to a claim.
+ *
+ * A list rather than a comparison, so that adding a role and forgetting to drop to it is
+ * a change to this line instead of a silent third case falling through to "claim only" —
+ * which is the shape of the defect this module documents.
+ */
+const POSTGRES_ROLES: readonly RoleName[] = ['ccn_app', 'ccn_console'];
 
 export async function withRole<T>(
   handle: DbHandle,
@@ -48,12 +73,16 @@ export async function withRole<T>(
   fn: (tx: Tx) => Promise<T>,
 ): Promise<T> {
   return handle.transaction(async (tx) => {
-    if (role === 'ccn_app') {
+    if (POSTGRES_ROLES.includes(role)) {
       // Switch off the owning role first. Postgres exempts a superuser from row-level
-      // security outright, and a table owner unless the table is FORCEd — so running as
-      // the connection's default role would satisfy a policy matrix while enforcing
-      // none of it.
-      await tx.query(`SET LOCAL ROLE ccn_app`);
+      // security outright, a table owner unless the table is FORCEd, and any role with
+      // `rolbypassrls` always — so running as the connection's default role would
+      // satisfy a policy matrix while enforcing none of it.
+      //
+      // Interpolated from the union type, not from a caller's string: `SET LOCAL ROLE`
+      // takes no parameter, so this is the one statement here that cannot be bound, and
+      // the type is what keeps it from being a hole.
+      await tx.query(`SET LOCAL ROLE ${role}`);
     }
     await tx.query(
       `SELECT set_config('request.jwt.claims', $1, true)`,
