@@ -208,7 +208,7 @@ What is actually protected today:
 | EXT portal reads and writes (`asPortalUser`) | **Yes.** Drops to `ccn_app`. |
 | EXT intake writes (`withRole(..., 'ccn_app', null, …)`, migration 0032) | **Yes.** |
 | EXT rate limiter and operator notifications | No. Deliberate; see their call sites. |
-| REG, everywhere | **No.** 112 call sites on the owner's handle. |
+| REG, everywhere | **Yes**, since 4 December 2026. `consoleDb()` drops to `ccn_console` (migration 0040) with the operator claim, at all 113 call sites. |
 
 The fix is an application role that does not bypass. `ccn_app` cannot be it — the console
 writes to tables it has no GRANT on, `sessions` among them, and this file forbids adding
@@ -234,20 +234,33 @@ a DELETE granted to `ccn_app` is a DELETE reachable from the public platform's
 unauthenticated intake path, which is a different blast radius from the same statement in
 the console.
 
-**What is still owed, and it is the larger half.** Nothing passes `'ccn_console'` yet. The
-console's 112 `getDb()` call sites run on the owner's handle, so **the console's
-authorization is still its own code, not the database's** — `requireOperator()` is the
-control and the matrix behind it is defence in depth that is switched off for that
-connection. The ordering is why the role shipped alone: wrappers first, then
-`DATABASE_URL`, because a constrained `DATABASE_URL` before the wrappers means the console
-reads nothing, and after them means it reads what the policies allow. Both are verifiable
-against the live console in one sitting and neither should be guessed at.
+**The call sites are converted, 4 December 2026.** `CCN-Registry: lib/consoleDb.ts`
+wraps the handle rather than the 113 call sites: `consoleDb()` reads the same as `getDb()`
+and cannot be used without dropping to `ccn_console` and setting the operator claim. So
+the policy matrix now applies to the console, and the § 4 table above says **Yes** for the
+first time.
 
-Also deliberate: core v0.12.0 carries this migration and **neither application has been
-re-pinned to it.** Each app's `MIGRATION_NAMES` is what `/api/health` compares the
-database against, so re-pinning before the migration is applied to the deployed database
-would make both health endpoints report `schema: pending` and answer 503. Apply it, then
-re-pin.
+Three files may still hold the owner's handle, each named in
+`CCN-Registry: tests/consoleHandle.test.ts` with its reason, and the rule is a sweep so
+the next query function written cannot quietly reach for `getDb()` because the file above
+it does. `lib/auth.ts` is the interesting one: it decides WHETHER the caller is an
+operator, by reading `sessions` and `users`, and asking the database that while asserting
+the operator claim would be circular. That read is the one place where the application
+code is the whole control, by necessity rather than by omission.
+
+**And the claim was never the lever people thought it was.** Converting the call sites
+turned up that core's `connect()` sets `request.jwt.claims` to the operator claim as a
+libpq STARTUP OPTION, permanent for the life of the connection. So the owner's connection
+has been asserting `ccn_role: operator` all along, and the matrix was inert twice over:
+exempt by `rolbypassrls`, and satisfied by a claim nobody had to earn. Either alone would
+have been enough to make it do nothing.
+
+**What is still owed**, and it is smaller than it was: `DATABASE_URL` still points at the
+owner. It is now the backstop rather than the mechanism — with the wrappers in, a call
+site that forgot to use `consoleDb()` would be unprotected again, and a constrained
+connection string is what would refuse it. Pointing it at `ccn_console` needs the role to
+be given a password and a login, and should be verified against the live console rather
+than inferred.
 
 ## Rules for contributors
 
