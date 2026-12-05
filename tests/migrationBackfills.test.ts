@@ -115,6 +115,14 @@ describe('a backfill can run on a database that is not empty', () => {
  * Walked in order rather than matched, because the question is about STATE: which guards
  * are standing at the moment a statement runs. A file may disable a trigger for one
  * statement and re-enable it before the next.
+ *
+ * `guards` is the set in force WHEN THIS FILE RUNS, not the set in the finished schema.
+ * The sweep below threads it through the sequence, which it has to: migration 0043
+ * backfills `households` and 0044 adds a guard to that table, so judging 0043 against
+ * the finished schema flagged a statement that ran years of migrations before the
+ * trigger it was accused of ignoring. The fix it demanded was impossible — you cannot
+ * disable a trigger that does not exist yet — which is the same false positive the
+ * within-file case produced, one level up.
  */
 function unbracketed(
   text: string,
@@ -167,9 +175,30 @@ function unbracketed(
 
   it('brackets every mutating backfill in a stand-down of that table\'s guard', () => {
     const offenders: string[] = [];
+
+    /*
+     * The guards in force at each point in the sequence, built up as the migrations are
+     * walked. A trigger counts from the file that creates it and stops counting if a
+     * later file drops it; only triggers that are guards in the finished schema are
+     * tracked, so a trigger created and replaced with a different shape does not linger.
+     */
+    const inForce = new Map<string, Set<string>>();
+    const arm = (table: string, trigger: string) => {
+      if (!guards.get(table)?.has(trigger)) return;
+      if (!inForce.has(table)) inForce.set(table, new Set());
+      inForce.get(table)!.add(trigger);
+    };
+
     for (const name of MIGRATION_NAMES) {
-      for (const f of unbracketed(sql(name), guards)) {
+      const text = sql(name);
+      for (const f of unbracketed(text, inForce)) {
         offenders.push(`${name}: ${f.op} ${f.table} with ${f.live.join(', ')} still armed`);
+      }
+      for (const c of text.matchAll(/CREATE\s+TRIGGER\s+(\w+)[\s\S]*?\bON\s+(\w+)/gi)) {
+        arm(c[2]!.toLowerCase(), c[1]!);
+      }
+      for (const d of text.matchAll(/DROP\s+TRIGGER\s+(?:IF\s+EXISTS\s+)?(\w+)\s+ON\s+(\w+)/gi)) {
+        inForce.get(d[2]!.toLowerCase())?.delete(d[1]!);
       }
     }
 
@@ -199,6 +228,24 @@ function unbracketed(
     // The first UPDATE and the DELETE; not the one between the DISABLE and the ENABLE.
     expect(found.map((f) => `${f.op} ${f.table}`))
       .toEqual(['UPDATE disclosures', 'DELETE FROM timeline_entries']);
+  });
+
+  it('does not judge a migration by a guard a later one adds', () => {
+    /*
+     * The cross-file case, pinned by name because it is the one that produced a false
+     * positive the day 0044 was written. 0043 backfills `households`; 0044 puts a
+     * BEFORE UPDATE guard on that table. At 0043's turn in the sequence the trigger does
+     * not exist, so there is nothing to stand down and nothing to report.
+     */
+    const backfill = MIGRATION_NAMES.find((n) => n.startsWith('0043_'))!;
+    const guardFile = MIGRATION_NAMES.find((n) => n.startsWith('0044_'))!;
+    expect(sql(backfill)).toMatch(/UPDATE\s+households/i);
+    expect(sql(guardFile)).toMatch(/CREATE TRIGGER[\s\S]*BEFORE UPDATE[\s\S]*ON households/i);
+    expect(guards.get('households'), 'households should be guarded in the finished schema')
+      .toContain('trg_physician_under_live_nursing');
+
+    // Judged against the guards in force at ITS turn — none on households — it is clean.
+    expect(unbracketed(sql(backfill), new Map())).toEqual([]);
   });
 
   it('allows a backfill that runs before the guard is created', () => {
