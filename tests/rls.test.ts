@@ -1048,8 +1048,19 @@ describe('W11 — a partner sees their own referrals, within consent', () => {
       `INSERT INTO partner_users (user_id, partner_id) VALUES ($1,$2)`,
       [partnerUserId, partnerId]);
 
+    /*
+     * ORDER BY, because `LIMIT 1` without one has returned a different row on a
+     * different engine four times in this programme. And the household is given the
+     * same sender as the enquiries below, because migration 0043 refuses a family whose
+     * enquiry and household name different senders — this fixture used to create exactly
+     * that state, which is the "harmless-looking half" the constraint exists for: an
+     * enquiry naming a partner whose household names nobody loses the attribution the
+     * day the enquiry row is deleted.
+     */
     convertedHousehold = (await one<{ id: string }>(
-      `SELECT id FROM households LIMIT 1`)).id;
+      `SELECT id FROM households WHERE deleted_at IS NULL ORDER BY created_at, id LIMIT 1`)).id;
+    await db.query(`UPDATE households SET partner_id = $2 WHERE id = $1`,
+      [convertedHousehold, partnerId]);
 
     mineUnconverted = (await one<{ id: string }>(
       `INSERT INTO inquiries (name, phone, area, urgency, partner_id, referrer)
