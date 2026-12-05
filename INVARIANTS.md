@@ -245,8 +245,29 @@ Three files may still hold the owner's handle, each named in
 the next query function written cannot quietly reach for `getDb()` because the file above
 it does. `lib/auth.ts` is the interesting one: it decides WHETHER the caller is an
 operator, by reading `sessions` and `users`, and asking the database that while asserting
-the operator claim would be circular. That read is the one place where the application
-code is the whole control, by necessity rather than by omission.
+the operator claim would be circular — the claim is what the answer is supposed to
+justify, and `operator_all` is `USING (is_operator())`, so a claim-bearing connection is
+shown every session in the table.
+
+**That read is no longer on the owner's handle either, as of migration 0042.** It drops to
+`ccn_console` with NO claim, and two SELECT policies — operator sessions, operator users —
+show it exactly the rows it is entitled to. A household's session is not refused by the
+lookup; it is not there, and deleting the lookup's own `audience` and `role` predicates
+would not change what comes back. Verified on the deployed database with its real session
+rows: the operator's session resolves under the claimless role and a household's is
+invisible to the same two queries while the owner still sees it, so the difference is the
+policy choosing rather than the query failing. `lib/auth.ts` keeps the raw handle only in
+order to call `withRole` with no claim, and for the token exchange and the sign-out
+delete.
+
+Naming a role in a policy is new in this schema and deliberate: every policy in 0003 is
+keyed on a claim, which is right for four audiences sharing one role. 0042's are a
+different statement — "this Postgres role may see these rows without claiming anything" —
+and safe only because `ccn_console` is NOLOGIN and reachable only by the console dropping
+into it. Sabotage found that one of the two policies was deciding nothing on its own,
+because every lookup joins `users`: the session policy matters for `sessions` read alone,
+which no code does today and which is the obvious way a future lookup would be written.
+It has its own test for that reason.
 
 **And the claim was never the lever people thought it was.** Converting the call sites
 turned up that core's `connect()` sets `request.jwt.claims` to the operator claim as a
