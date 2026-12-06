@@ -200,3 +200,45 @@ describe('the seed agrees with itself', () => {
     expect(bad!.n).toBe(0);
   });
 });
+
+describe('the soft delete is not a way around it', () => {
+  /*
+   * FOUND BY REVIEW, REPRODUCED BEFORE IT WAS FIXED. The function filters on
+   * `h.deleted_at IS NULL`, and the constraint trigger was `AFTER INSERT OR UPDATE OF
+   * partner_id` — so the statement that changes only `deleted_at` never fired it:
+   *
+   *   re-attach to a second sender -> refused, correctly
+   *   soft-delete the family       -> accepted
+   *   re-attach to a second sender -> accepted, the family is filtered out
+   *   restore the family           -> accepted, deleted_at is not in the column list
+   *
+   * End state: a live family whose enquiry says one sender and whose household says
+   * another — what this migration exists to make impossible, in three statements the
+   * console legitimately issues. 0046 adds `deleted_at` to the column list, so the
+   * restore is judged.
+   */
+  it('refuses to restore a family re-attached while it was deleted', async () => {
+    const h = await household(partnerA);
+    await enquiry(h, partnerA);
+
+    await expect(db.query(
+      `UPDATE households SET partner_id = $2 WHERE id = $1`, [h, partnerB],
+    )).rejects.toThrow(/one sender, two columns/);
+
+    await db.query(`UPDATE households SET deleted_at = now() WHERE id = $1`, [h]);
+    await db.query(`UPDATE households SET partner_id = $2 WHERE id = $1`, [h, partnerB]);
+
+    await expect(db.query(`UPDATE households SET deleted_at = NULL WHERE id = $1`, [h]))
+      .rejects.toThrow(/one sender, two columns/);
+  });
+
+  it('still lets a family that agrees be deleted and restored', async () => {
+    // The permissive half, so that adding `deleted_at` to the trigger cannot have made
+    // an ordinary soft delete and restore impossible.
+    const h = await household(partnerA);
+    await enquiry(h, partnerA);
+    await db.query(`UPDATE households SET deleted_at = now() WHERE id = $1`, [h]);
+    await expect(db.query(`UPDATE households SET deleted_at = NULL WHERE id = $1`, [h]))
+      .resolves.toBeTruthy();
+  });
+});

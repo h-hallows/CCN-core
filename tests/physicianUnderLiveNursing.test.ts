@@ -171,3 +171,67 @@ describe('the predicate is the database\'s own', () => {
     expect(row!.hca).toBe(false);
   });
 });
+
+describe('the three statements that used to walk around it', () => {
+  /*
+   * FOUND BY REVIEW, REPRODUCED BEFORE IT WAS FIXED. 0044 asks whether a household has a
+   * LIVE Chapter 7 case, and 0013's `trg_physician_skilled` re-asks for the physician
+   * only on a status or care transition. Neither covers the moment a case becomes live
+   * again, so this sequence was accepted in full:
+   *
+   *   clear physician      -> refused, correctly
+   *   soft-delete the case -> accepted
+   *   clear physician      -> accepted, because the case is out of scope
+   *   restore the case      -> accepted, because a restore is not a transition
+   *
+   * End state: a referred, skilled case with no ordering physician — § 1812.524 broken by
+   * three statements the console legitimately issues. Migration 0046 makes a restore and
+   * a reparent transitions, so the last statement is where it stops.
+   */
+  it('refuses to restore a case whose physician was cleared while it was deleted',
+    async () => {
+    const h = await household();
+    const c = await caseFor(h, 'post_surgical', 'referred');
+
+    await expect(clear(h)).rejects.toThrow(/ordering physician was on the record/);
+    await db.query(`UPDATE cases SET deleted_at = now() WHERE id = $1`, [c]);
+    await clear(h);
+
+    await expect(db.query(`UPDATE cases SET deleted_at = NULL WHERE id = $1`, [c]))
+      .rejects.toThrow(/no ordering physician/);
+
+    const [row] = await db.query<{ deleted_at: string | null }>(
+      `SELECT deleted_at FROM cases WHERE id = $1`, [c]);
+    expect(row!.deleted_at, 'the case stays deleted, which is the safe end of the two')
+      .not.toBeNull();
+  });
+
+  it('refuses to move a case onto a household with no physician', async () => {
+    // The same hole by the other route: park the case on another family, clear the name,
+    // bring it back. Reparenting is not a status or care transition either.
+    const h = await household();
+    const other = await household(null);
+    const c = await caseFor(h, 'skilled_nursing', 'referred');
+
+    await expect(db.query(
+      `UPDATE cases SET household_id = $2 WHERE id = $1`, [c, other],
+    )).rejects.toThrow(/no ordering physician/);
+  });
+
+  it('still lets a legacy row without a physician be edited, which is why the guard '
+    + 'tests transitions at all', async () => {
+    /*
+     * The reason 0013 refused to fire on every UPDATE, kept as an assertion so widening
+     * the condition cannot quietly take it away: a case that is already live without a
+     * physician — imported, or predating the rule — must stay editable, including in
+     * order to add one. If this goes red, the fix locked exactly the rows it was written
+     * to leave alone.
+     */
+    const h = await household(null);
+    const c = await caseFor(h, 'companion', 'referred');
+    await db.query(`UPDATE cases SET care = 'companion', fee_pct = 19 WHERE id = $1`, [c]);
+    const [row] = await db.query<{ fee_pct: number }>(
+      `SELECT fee_pct FROM cases WHERE id = $1`, [c]);
+    expect(Number(row!.fee_pct)).toBe(19);
+  });
+});

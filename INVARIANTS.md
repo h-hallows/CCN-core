@@ -308,6 +308,11 @@ That cost nothing while the owner connected and would have been fatal the moment
 `operator_all FOR ALL USING (is_operator())` with no claim and returns zero rows, with no
 error and no log line. Measured as `ccn_console` before the fix: `households` 0 rows,
 `_migrations` 0 rows — which is `/api/health` and `consumeMagicLink` both going quiet.
+(`auth_tokens` is the table the token exchange reads. An earlier draft of this
+paragraph said `operator_links`, which exists nowhere in any of the three
+repositories; the conclusion is unchanged and in fact firmer, since `auth_tokens`
+carries `operator_all` and nothing else, so a claimless role can neither read nor
+update it.)
 Two database-side fixes were tried and both were refused:
 
 ```
