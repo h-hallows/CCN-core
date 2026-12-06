@@ -234,11 +234,16 @@ export async function insertReferral(
       // caught the first draft of these lines.
       `INSERT INTO disclosures
          (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
-          for_provider_id, nurse_disclosure_sent_on, nurse_disclosure_method)
+          for_provider_id, nurse_disclosure_sent_on, nurse_disclosure_method,
+          complaint_contacts_sent_on)
        VALUES ($1, $2, 'test fixture', 'test', 'phone',
                (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3,
                CASE WHEN $4 THEN (now() AT TIME ZONE 'America/Los_Angeles')::date END,
-               CASE WHEN $4 THEN 'phone' END)
+               CASE WHEN $4 THEN 'phone' END,
+               -- Migration 0047 gates the active transition on this as well, on the
+               -- same flag: both sentences of 1812.533(b)(4) are owed to the same
+               -- patient at the same moment, so one parameter arms or disarms both.
+               CASE WHEN $4 THEN (now() AT TIME ZONE 'America/Los_Angeles')::date END)
        RETURNING id`,
       [input.caseId, tl!.id, input.providerId,
         input.nurseDisclosureDelivered !== false],

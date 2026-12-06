@@ -14,7 +14,8 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, relative, resolve } from 'node:path';
 import {
-  copyTermsFor, EMPLOYEE_TERM, findIdentifierHits, isStatutoryPath, LINTED_EXTENSIONS,
+  copyTermsFor, EMPLOYEE_TERM, findIdentifierHits, isIdentifierGateFile, isStatutoryPath,
+  LINTED_EXTENSIONS,
 } from './forbidden.mjs';
 
 const ROOT = process.cwd();
@@ -99,7 +100,15 @@ for (const target of targets) {
     const haystack = text.toLowerCase();
 
     const rel = relative(ROOT, file);
-    const terms = copyTermsFor(rel);
+    /*
+     * A gate file is exempt from BOTH rulesets, and the copy half is the half that makes
+     * the point: `tests/invariants.test.ts` feeds this lint "fully insured" and
+     * "state-approved" on purpose, because a test that asserts forbidden copy is refused
+     * has to contain the copy. Exempting the identifiers and not the copy would have left
+     * the lint red on the repository that owns the rules — which is how it came to never
+     * be run at all.
+     */
+    const terms = isIdentifierGateFile(rel) ? [] : copyTermsFor(rel);
 
     for (const phrase of terms) {
       let from = 0;
@@ -117,8 +126,20 @@ for (const target of targets) {
       }
     }
 
-    // Documentation names what it forbids, and the statutory texts quote the statute.
-    if (ext === '.md' || ext === '.txt' || isStatutoryPath(rel)) continue;
+    /*
+     * Documentation names what it forbids, and the statutory texts quote the statute.
+     *
+     * `.json` joins them, because a JSON file cannot declare a database identifier or a
+     * label a household reads — and `tsconfig.json`'s `"module"` compiler option is the
+     * proof: it was three of the violations that kept this lint from ever being run over
+     * this repository. The copy rules above still apply to JSON, since a package
+     * description can say "our nurses".
+     *
+     * The gate files are the other half: the tests that list these names in SQL in order
+     * to assert no table or column carries one.
+     */
+    if (ext === '.md' || ext === '.txt' || ext === '.json'
+        || isStatutoryPath(rel) || isIdentifierGateFile(rel)) continue;
     for (const hit of findIdentifierHits(text)) {
       const { line, col } = locate(text, hit.index);
       findings.push({

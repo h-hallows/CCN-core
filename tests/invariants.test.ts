@@ -11,7 +11,9 @@
  * them, or add an override path.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -348,22 +350,84 @@ describe('I7 — feedback informs referral decisions only', () => {
 });
 
 describe('I1, I2, I7, I8 — the forbidden surfaces do not exist', () => {
+  /*
+   * ANCHORED AT THE FRONT, WHICH REFUSED ALMOST NOTHING. Every pattern here was
+   * `'training%'`, `'task%'`, `'badge%'` — a prefix — while the sibling column tests in
+   * this file use `%…%`. So `provider_training_modules`, `household_care_plans`,
+   * `shift_task_checklists`, `issued_equipment` and `provider_competency_checks` all
+   * passed, and a reviewer created all five against the migrated schema to prove it. They
+   * are the tables I1, I2 and I8 forbid in substance: § 1812.5095(b)(4)–(b)(6) and
+   * UI Code § 687.2(d)–(f).
+   *
+   * Substring now, with the planted case below so it cannot go back to describing
+   * nothing. The one word that cannot be a substring is `module`: `node_modules` would
+   * match, and a repository is not a database — the table forms are covered by
+   * `training` and `curriculum` beside it.
+   */
+  const FORBIDDEN_NAME_FRAGMENTS = [
+    'training', 'course', 'curriculum', 'competenc', 'lesson', 'certification_program',
+    'task', 'care_plan', 'careplan', 'duty', 'duties', 'checklist', 'shift_instruction',
+    'work_order', 'assignment_sheet',
+    'coaching', 'performance_review', 'corrective', 'discipline', 'disciplinary',
+    'supervis', 'evaluation_form',
+    'inventory', 'uniform', 'equipment', 'badge', 'timecard', 'timesheet', 'payroll',
+  ];
+
+  const forbiddenTableQuery = `
+    SELECT table_name FROM information_schema.tables
+     WHERE table_schema = current_schema()
+       AND (${FORBIDDEN_NAME_FRAGMENTS.map((f) => `table_name LIKE '%${f}%'`).join(' OR ')})`;
+
   it('no table implies training, work direction, correction or issued equipment', async () => {
-    const rows = await db.query<{ table_name: string }>(
-      `SELECT table_name FROM information_schema.tables
-        WHERE table_schema = current_schema()
-          AND (table_name LIKE 'training%' OR table_name LIKE 'course%'
-            OR table_name LIKE 'module%'   OR table_name LIKE 'curriculum%'
-            OR table_name LIKE 'competenc%'
-            OR table_name LIKE 'task%'     OR table_name LIKE 'care_plan%'
-            OR table_name LIKE 'duty%'     OR table_name LIKE 'duties%'
-            OR table_name LIKE 'checklist%'
-            OR table_name LIKE 'coaching%' OR table_name LIKE 'performance_review%'
-            OR table_name LIKE 'corrective%'
-            OR table_name LIKE 'inventory%' OR table_name LIKE 'uniform%'
-            OR table_name LIKE 'equipment%' OR table_name LIKE 'badge%')`,
-    );
-    expect(rows.map((r) => r.table_name)).toEqual([]);
+    const rows = await db.query<{ table_name: string }>(forbiddenTableQuery);
+    expect(rows.map((r) => r.table_name),
+      'these are the surfaces I1, I2, I7 and I8 forbid. A table named like one of them '
+      + 'is a question for counsel, not a pattern to narrow.').toEqual([]);
+  });
+
+  it('and the sweep catches the five tables a prefix anchor let through', async () => {
+    /*
+     * Planted, because this gate was green for weeks while describing nothing. The five
+     * names are the ones the review actually created and confirmed passed. Each is
+     * created, caught and dropped inside this test.
+     */
+    const planted = ['provider_training_modules', 'household_care_plans',
+      'shift_task_checklists', 'issued_equipment', 'provider_competency_checks'];
+    for (const name of planted) await db.query(`CREATE TABLE ${name} (id int)`);
+    try {
+      const rows = await db.query<{ table_name: string }>(forbiddenTableQuery);
+      expect(rows.map((r) => r.table_name).sort(),
+        'the sweep must name every planted table, or it is describing nothing again')
+        .toEqual([...planted].sort());
+    } finally {
+      for (const name of planted) await db.query(`DROP TABLE ${name}`);
+    }
+    const after = await db.query<{ table_name: string }>(forbiddenTableQuery);
+    expect(after).toEqual([]);
+  });
+
+  it('the lint gate files exist and argue for themselves', async () => {
+    /*
+     * `ccn-lint` is cited by I1 and I9 as the CI gate and this repository never ran it,
+     * because it is red on the files that state its own rules. Those are exemptions now,
+     * and this is what keeps the exemption list from becoming the escape hatch: every
+     * entry must exist, and must mention INVARIANTS.md — so a file added to quieten a
+     * real violation has to be a file that argues for itself, and a stale entry left
+     * behind after a rename fails here rather than silently widening the lint.
+     */
+    const { IDENTIFIER_GATE_FILES } = await import('../src/lint/forbidden.mjs');
+    expect((IDENTIFIER_GATE_FILES as string[]).length).toBeLessThan(10);
+    for (const rel of IDENTIFIER_GATE_FILES as string[]) {
+      const full = join(import.meta.dirname, '..', rel);
+      expect(existsSync(full), `${rel} is on the lint's exemption list and does not exist`)
+        .toBe(true);
+      // INVARIANTS.md calls itself "this file" throughout and contains its own name
+      // nowhere, which is reasonable in a document and would fail the rule below.
+      if (rel === 'INVARIANTS.md') continue;
+      expect(readFileSync(full, 'utf8'),
+        `${rel} is exempt from the statutory lint and never mentions INVARIANTS.md`)
+        .toContain('INVARIANTS.md');
+    }
   });
 
   it('the coverage table records confirmation only, never task completion', async () => {
@@ -556,15 +620,34 @@ describe('the one phrase the identifier rules excuse', () => {
     }
   });
 
-  it('excuses only multi-word phrases that contain the term they excuse', async () => {
+  it('excuses only compound phrases that contain the term they excuse', async () => {
     const { IDENTIFIER_EXEMPT_PHRASES, FORBIDDEN_IDENTIFIERS } =
       await import('../src/lint/forbidden.mjs');
     expect(IDENTIFIER_EXEMPT_PHRASES.length).toBeLessThan(5);
     for (const phrase of IDENTIFIER_EXEMPT_PHRASES as string[]) {
+      /*
+       * THIS USED TO COUNT WORDS, split on whitespace and hyphens, and demand three.
+       * `node_modules` has one by that measure and is the opposite of a blanket
+       * exemption — it excuses "modules" only where `node_` precedes it, and
+       * `training_modules` is still a hit. The underscore was simply not in the
+       * separator class, so the rule was about spelling rather than about breadth.
+       *
+       * What it is actually for is that an exemption must be MORE SPECIFIC than the term
+       * it excuses, so the two assertions are: it contains a separator at all, and it is
+       * materially longer than the term — five characters of surrounding context, which
+       * no bare word or near-synonym can satisfy.
+       */
       expect(
-        phrase.trim().split(/[\s-]+/).length,
-        `"${phrase}" is not a phrase; a bare word here would be a blanket exemption`,
-      ).toBeGreaterThanOrEqual(3);
+        /[\s\-_]/.test(phrase.trim()),
+        `"${phrase}" is a bare word; that would be a blanket exemption`,
+      ).toBe(true);
+      const excused = (FORBIDDEN_IDENTIFIERS as { pattern: RegExp }[])
+        .flatMap(({ pattern }) => [...` ${phrase}`.matchAll(new RegExp(pattern.source, 'gi'))]
+          .map((m) => m[1] as string));
+      for (const term of excused) {
+        expect(phrase.length, `"${phrase}" is barely longer than "${term}" it excuses`)
+          .toBeGreaterThanOrEqual(term.length + 5);
+      }
       const excusesSomething = (FORBIDDEN_IDENTIFIERS as { pattern: RegExp }[])
         .some(({ pattern }) => {
           const probe = new RegExp(pattern.source, 'gi');

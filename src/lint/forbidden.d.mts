@@ -5,7 +5,9 @@ export declare const IDENTIFIER_EXEMPT_PHRASES: string[];
 export declare const NEVER_ALLOWED: string[];
 export declare const STATUTORY_ALLOWED_IN: string[];
 export declare const EMPLOYEE_TERM: string;
+export declare const IDENTIFIER_GATE_FILES: string[];
 export declare function isStatutoryPath(relativePath: string): boolean;
+export declare function isIdentifierGateFile(relativePath: string): boolean;
 export declare function findIdentifierHits(
   text: string,
 ): { index: number; match: string; invariant: string }[];

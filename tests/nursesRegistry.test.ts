@@ -295,14 +295,50 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
       /not yet delivered/i);
 
     await db.query(
-      `UPDATE disclosures SET nurse_disclosure_sent_on = current_date,
+      `UPDATE disclosures SET nurse_disclosure_sent_on =
+                                (now() AT TIME ZONE 'America/Los_Angeles')::date,
                               nurse_disclosure_method = 'phone'
+        WHERE id = $1`, [disclosureId]);
+
+    /*
+     * AND STILL REFUSED, as of migration 0047. § 1812.533(b)(4) has two sentences and
+     * this test used to prove the first one only — record the residence disclosure and
+     * the case went active, with the complaint contacts never provided. That second
+     * sentence is the one with the deadline in it ("prior to the time they are under the
+     * care of any nursing services personnel"), and
+     * `disclosures.complaint_contacts_sent_on` had existed since 0004 with nothing
+     * reading it.
+     */
+    await expectRejection(
+      () => db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [armed]),
+      /complaint contacts not yet provided/i);
+
+    await db.query(
+      `UPDATE disclosures SET complaint_contacts_sent_on =
+                                (now() AT TIME ZONE 'America/Los_Angeles')::date
         WHERE id = $1`, [disclosureId]);
 
     await db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [armed]);
     const after = await one<{ status: string }>(
       `SELECT status FROM cases WHERE id = $1`, [armed]);
     expect(after.status).toBe('active');
+  });
+
+  it('refuses on the contacts alone, so the two sentences are two gates', async () => {
+    /*
+     * The complaint contacts delivered and the residence disclosure not. The operator
+     * gets the message about the thing they have actually missed — three messages rather
+     * than one, because an operator sent back to a screen they have already filled in
+     * stops reading the message.
+     */
+    const { caseId, disclosureId } = await armedCase();
+    await db.query(
+      `UPDATE disclosures SET complaint_contacts_sent_on =
+                                (now() AT TIME ZONE 'America/Los_Angeles')::date
+        WHERE id = $1`, [disclosureId]);
+    await expectRejection(
+      () => db.query(`UPDATE cases SET status = 'active' WHERE id = $1`, [caseId]),
+      /not yet delivered/i);
   });
 
   it('has an armed, undelivered nursing disclosure in the seed for it to refuse', async () => {
@@ -345,26 +381,80 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
   });
 });
 
-describe('§ 1812.530 — a nurse is never charged', () => {
-  it('no column anywhere could hold a provider-side fee', async () => {
-    const rows = await db.query<{ table_name: string; column_name: string }>(
-      `SELECT table_name, column_name FROM information_schema.columns
-        WHERE table_schema = current_schema()
-          AND (column_name LIKE '%provider_fee%' OR column_name LIKE '%registration_fee%'
-            OR column_name LIKE '%provider_charge%' OR column_name LIKE '%commission%')`);
-    expect(rows).toEqual([]);
-  });
-});
+/*
+ * THE MONEY SWEEP, AND WHY IT IS ONE SWEEP NOW.
+ *
+ * § 1812.530 (no charge to the nurse) and § 1812.531 (no fee split with a physician,
+ * surgeon, hospital or their agents) were two tests matching nine substrings between
+ * them, and migration 0012 claims "a test asserts the absence across the whole schema".
+ * A reviewer created `partner_payouts (partner_payment_cents, physician_fee_cents,
+ * finders_bonus_cents, honorarium_cents)` against the migrated schema and all nine
+ * patterns, plus I6's three, returned nothing. Not one of the parties § 1812.531 names
+ * appeared in any pattern.
+ *
+ * TWO LISTS, because the parties cannot simply be banned: `households.physician_name` is
+ * the § 1812.524 ordering physician and must exist. So a column is a violation if its
+ * name carries a MONEY word outright, or if it names a PARTY and a money SHAPE together.
+ * `cases.fee_pct` — the household's fee, which is lawful and required by
+ * § 1812.533(b)(1) — carries neither.
+ */
+const MONEY_WORDS = [
+  'commission', 'rebate', 'kickback', 'reward', 'fee_split', 'split_fee', 'revshare',
+  'rev_share', 'finder', 'bonus', 'honorarium', 'payout', 'remuneration', 'gratuity',
+  'incentive', 'referral_fee', 'provider_fee', 'registration_fee', 'provider_charge',
+  'provider_pay', 'deduction', 'withhold',
+];
+const PARTIES = ['physician', 'surgeon', 'hospital', 'partner', 'referrer', 'agent'];
+const MONEY_SHAPES = ['fee', 'amount', 'cents', 'paid', 'payment', 'compensation',
+  'pct', 'percent', 'share', 'cut', 'owed'];
 
-describe('§ 0.1 — the partner programme carries no compensation mechanic', () => {
-  it('§ 1812.531 bars fee splitting, so no column could record one', async () => {
-    const rows = await db.query<{ table_name: string; column_name: string }>(
-      `SELECT table_name, column_name FROM information_schema.columns
-        WHERE table_schema = current_schema()
-          AND (column_name LIKE '%commission%' OR column_name LIKE '%rebate%'
-            OR column_name LIKE '%kickback%' OR column_name LIKE '%reward%'
-            OR column_name LIKE '%split%')`);
-    expect(rows).toEqual([]);
+const moneyColumnQuery = `
+  SELECT table_name, column_name FROM information_schema.columns
+   WHERE table_schema = current_schema()
+     AND (
+       (${MONEY_WORDS.map((w) => `column_name LIKE '%${w}%'`).join(' OR ')})
+       OR (
+         (${PARTIES.map((p) => `column_name LIKE '%${p}%'`).join(' OR ')})
+         AND
+         (${MONEY_SHAPES.map((s) => `column_name LIKE '%${s}%'`).join(' OR ')})
+       )
+     )`;
+
+describe('§§ 1812.530 and 1812.531 — nobody is paid for a referral', () => {
+  it('no column anywhere could hold a provider-side fee or a split', async () => {
+    const rows = await db.query<{ table_name: string; column_name: string }>(moneyColumnQuery);
+    expect(rows.map((r) => `${r.table_name}.${r.column_name}`),
+      'a column that could hold compensation to a nurse, a physician, a surgeon, a '
+      + 'hospital or their agents is a question for counsel. §§ 1812.530 and 1812.531 '
+      + 'are not defaults to be configured.').toEqual([]);
+  });
+
+  it('and the sweep catches the four columns the old patterns let through', async () => {
+    /*
+     * Planted, with the exact names a reviewer used to show the gate was describing
+     * nothing. Created, caught, dropped.
+     */
+    await db.query(`CREATE TABLE sweep_probe (
+      id int, partner_payment_cents int, physician_fee_cents int,
+      finders_bonus_cents int, honorarium_cents int,
+      physician_name text, fee_pct numeric)`);
+    try {
+      const rows = await db.query<{ column_name: string }>(moneyColumnQuery);
+      const caught = rows.map((r) => r.column_name).sort();
+      expect(caught).toEqual([
+        'finders_bonus_cents', 'honorarium_cents', 'partner_payment_cents',
+        'physician_fee_cents',
+      ]);
+      // And the two lawful columns beside them are NOT caught, which is the half that
+      // keeps this from being a sweep nobody can live with: the ordering physician's
+      // name is required by § 1812.524, and the household's fee percentage by
+      // § 1812.533(b)(1).
+      expect(caught).not.toContain('physician_name');
+      expect(caught).not.toContain('fee_pct');
+    } finally {
+      await db.query(`DROP TABLE sweep_probe`);
+    }
+    expect(await db.query(moneyColumnQuery)).toEqual([]);
   });
 });
 

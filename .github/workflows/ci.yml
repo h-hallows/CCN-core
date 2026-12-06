@@ -32,6 +32,15 @@ jobs:
       # build must resolve to exactly what the lockfile says.
       - run: npm ci
 
+      # I1 and I9 cite `ccn-lint` as the CI gate and THIS repository never ran it — the
+      # one that owns the schema, and so the only place a forbidden table can be created.
+      # Running it is what turned up why: it was red on its own rules documents and gate
+      # tests, and on `node_modules` in three directory walks. Those are exemptions now,
+      # each validated by tests/invariants.test.ts, so this step is the gate the
+      # invariants have claimed for weeks.
+      - name: Statutory lint (I1, I2, I7, I8, I9)
+        run: npm run lint
+
       - name: Typecheck
         run: npm run typecheck
 

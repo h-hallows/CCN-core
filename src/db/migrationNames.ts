@@ -66,4 +66,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0044_the_physician_under_a_live_nursing_case.sql',
   '0045_the_console_role_gets_a_connection_of_its_own.sql',
   '0046_a_restored_case_is_a_transition_too.sql',
+  '0047_the_complaint_contacts_are_the_timed_one.sql',
 ];

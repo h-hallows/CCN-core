@@ -5,6 +5,15 @@
  * exempts a table's owner from its own policies, and on a managed Postgres the role you
  * are handed usually owns everything — so without FORCE the whole matrix would be
  * present, inert, and every assertion below would pass for the wrong reason.
+ *
+ * That turned out to be the live state of the deployment rather than a hypothetical, and
+ * INVARIANTS.md I16 is where it is written down: the connecting role holds
+ * `rolbypassrls`, so FORCE did nothing for it. This file asserts which roles are exempt
+ * so the day that changes, the test saying so goes red.
+ *
+ * It is also on the statutory lint's exemption list (`src/lint/forbidden.mjs`), because
+ * the I7 assertion below has to insert the literal `performance_review` in order to prove
+ * the CHECK refuses it.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';

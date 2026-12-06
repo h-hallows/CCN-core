@@ -693,8 +693,9 @@ async function seed(handle: DbHandle): Promise<void> {
         `INSERT INTO disclosures
            (case_id, timeline_id, disclosed_to, disclosed_by, method, disclosed_at,
             written_due_on, written_sent_on, written_method, for_provider_id,
-            nurse_disclosure_sent_on, nurse_disclosure_method, statutory_versions)
-         VALUES ($1,$2,$3,'operator','phone',$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
+            nurse_disclosure_sent_on, nurse_disclosure_method,
+            complaint_contacts_sent_on, statutory_versions)
+         VALUES ($1,$2,$3,'operator','phone',$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
          RETURNING id`,
         /*
          * `nurse_disclosure_sent_on` tracks the scenario's status, not the provider's
@@ -716,6 +717,14 @@ async function seed(handle: DbHandle): Promise<void> {
           providerId,
           nurseReferral && careBegun ? disclosedOn : null,
           nurseReferral && careBegun ? 'phone' : null,
+          /*
+           * The § 1812.533(b)(4) complaint contacts, on the same condition as the
+           * disclosure beside them — because migration 0047 gates `active` on both and
+           * the statute owes them to the same patients at the same moment. A fixture
+           * whose care has begun has provided them; the Mwangi case, still `referred`,
+           * has not, and keeps both halves of the gate something real to refuse.
+           */
+          nurseReferral && careBegun ? disclosedOn : null,
           // Which wording each text was. The seed records the current versions, which
           // is the honest thing for a fixture: it is fabricating a history of
           // disclosures given under the wording that exists now.

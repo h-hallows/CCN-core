@@ -208,6 +208,14 @@ function longestFirst(alternation) {
 export const IDENTIFIER_EXEMPT_PHRASES = [
   'private duty nursing',
   'private-duty nursing',
+  /*
+   * `node_modules`. I1 forbids "training modules", and the alternation carries the bare
+   * word, so every directory walk in this repository — three of them — was a violation.
+   * This is the phrase mechanism doing exactly what it was built for: the term is excused
+   * where the whole phrase is present and nowhere else, so `training_modules` is still a
+   * hit and `node_modules` is not.
+   */
+  'node_modules',
 ];
 
 /** True where the term at `index` sits inside one of the exempt phrases. */
@@ -222,6 +230,39 @@ function insideExemptPhrase(text, index, term) {
     if (lower.slice(start, start + phrase.length) === phrase) return true;
   }
   return false;
+}
+
+/**
+ * The files whose job is to NAME the forbidden identifiers, in order to forbid them.
+ *
+ * WHY THIS EXISTS. `ccn-lint` is cited by I1 and I9 as the CI gate, and CCN-core — the
+ * repository that owns the schema, and therefore the only place a forbidden TABLE can be
+ * created — never ran it. Running it is what turned up why: the lint is red on this
+ * repository, and every hit is a file that exists to refuse these names. The gate tests
+ * list `training%`, `coaching%` and `badge%` in their SQL; this module lists all of them
+ * in its rules. A ruleset that cannot be written down is a ruleset nobody can run.
+ *
+ * It is an allow-list of exact paths rather than a pattern, and `tests/invariants.test.ts`
+ * checks two things about each entry: the file exists, and it mentions INVARIANTS.md. So
+ * an entry added to quieten a real violation has to be a file that argues for itself,
+ * and an entry left behind after a rename fails rather than silently widening.
+ */
+export const IDENTIFIER_GATE_FILES = [
+  // The two documents that state the rules. I16's § 4 table quotes "licensed and bonded"
+  // as copy § 1812.5095(i)–(j) forbids, and the README quotes "employee" in the sentence
+  // explaining that providers are never one. Both are the same category as a gate test:
+  // a rule written down has to contain the thing it refuses.
+  'INVARIANTS.md',
+  'README.md',
+  'src/lint/forbidden.mjs',
+  'src/lint/run.mjs',
+  'tests/invariants.test.ts',
+  'tests/rls.test.ts',
+];
+
+/** True for a file that names these terms in order to forbid them. */
+export function isIdentifierGateFile(relativePath) {
+  return IDENTIFIER_GATE_FILES.includes(relativePath.split('\\').join('/'));
 }
 
 export const FORBIDDEN_IDENTIFIERS = IDENTIFIER_RULES.map(({ alternation, invariant }) => ({
