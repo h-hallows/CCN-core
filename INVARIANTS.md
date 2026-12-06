@@ -308,9 +308,30 @@ That cost nothing while the owner connected and would have been fatal the moment
 `operator_all FOR ALL USING (is_operator())` with no claim and returns zero rows, with no
 error and no log line. Measured as `ccn_console` before the fix: `households` 0 rows,
 `_migrations` 0 rows — which is `/api/health` and `consumeMagicLink` both going quiet.
-**Migration 0046** sets both GUCs as per-role defaults, applied by the server at login, so
-nothing has to cross a pooler that drops them. `withRole(…, null, …)` still clears the
-claim transaction-locally, so 0042's claimless lookup is unaffected.
+Two database-side fixes were tried and both were refused:
+
+```
+ALTER ROLE ccn_console WITH LOGIN NOSUPERUSER NOBYPASSRLS …
+  -> permission denied to alter role          (mentioning SUPERUSER needs SUPERUSER)
+ALTER ROLE ccn_console SET "request.jwt.claims" = '{"ccn_role":"operator"}'
+  -> permission denied to set parameter "request.jwt.claims"
+```
+
+The second is the instructive one: `request.jwt.claims` is a **placeholder** GUC —
+Postgres knows no privileges for a parameter no extension has defined — so only a
+superuser may set one as a role default, and Supabase's `postgres` is not one. There is
+therefore no way to make a claim arrive with the connection on this host.
+
+**So the rule is that every statement carries its own claim**, which is what `withRole`
+already is. `consoleDb()` does it at 113 call sites; the three files on
+`tests/consoleHandle.test.ts`' allow-list now do it too, each for its own reason. Nothing
+in the console depends on an ambient claim, and `tests/consoleRole.test.ts` asserts the
+consequence that makes forgetting safe: this role reads **nothing** on a connection that
+asserts nothing, so a missed wrapper is a blank screen rather than an open door.
+
+`client.ts` still sets the startup options. They are dead weight on the deployment and
+load-bearing on PGlite, where triggers that read `is_operator()` are exercised, so they
+stay until that is untangled deliberately rather than as a side effect of this.
 
 **The backstop is in, 6 December 2026.** `DATABASE_URL` names `ccn_console`, so the
 connection the applications open is the constrained one and a call site that forgets

@@ -251,37 +251,42 @@ describe('what the login does not buy', () => {
       + 'is a change to write down, not a test to delete').toBeGreaterThan(0);
   });
 
-  it('carries the claim as a per-role default, since the pooler drops the startup option',
+  it('does not rely on a claim arriving with the connection, because none does',
     async () => {
     /*
-     * Migration 0046. `src/db/client.ts` sets `request.jwt.claims` and `app.operator_id`
-     * as libpq startup options, and Supabase's pooler does not pass `options` through —
-     * measured on the deployed database, both ports, with and without: `claims` came back
-     * NULL every time, while `node-postgres` demonstrably puts the field in the startup
-     * packet. PGlite sets the same GUCs with `exec`, so no test here could have seen it.
+     * MEASURED ON THE DEPLOYMENT, not inferred. `src/db/client.ts` sets
+     * `request.jwt.claims` and `app.operator_id` as libpq startup options. Asked the
+     * deployed database what it received — as the owner, on both ports, options present
+     * and absent — and `current_setting` returned NULL every time, while `pg`
+     * demonstrably puts the field in the startup packet
+     * (`pg/lib/connection-parameters.js:151`). Supabase's connection strings point at
+     * Supavisor, which does not pass `options` through. So `is_operator()` has been
+     * FALSE on every statement that deployment has run, and `rolbypassrls` on the owner
+     * is the only reason anything worked. PGlite sets the same GUCs with `exec`, which
+     * is why this suite could not see it.
      *
-     * That costs nothing while the owner connects, because `rolbypassrls` ignores policy
-     * anyway. It is fatal the moment `DATABASE_URL` names this role: every statement
-     * outside `withRole` meets `operator_all FOR ALL USING (is_operator())` with no claim
-     * and returns zero rows — no error, blank panels. `/api/health` reads `_migrations`
-     * and `consumeMagicLink` reads `operator_links` on the raw handle, so the health
-     * check and sign-in would both have gone quiet.
+     * Two fixes were tried on the database and both were refused, which is why the fix
+     * is in the code instead:
      *
-     * This is a catalogue assertion rather than a behavioural one, and deliberately so:
-     * a role default applies at LOGIN, and nothing in this suite logs in — `withRole`
-     * reaches the role with `SET LOCAL ROLE` on an already-open connection. So what can
-     * be pinned here is that the migration said it, which is what stops a later
-     * `ALTER ROLE ccn_console RESET ALL` from passing unnoticed.
+     *   ALTER ROLE ccn_console WITH LOGIN NOSUPERUSER NOBYPASSRLS …
+     *     -> permission denied to alter role (mentioning SUPERUSER needs SUPERUSER)
+     *   ALTER ROLE ccn_console SET "request.jwt.claims" = '{"ccn_role":"operator"}'
+     *     -> permission denied to set parameter "request.jwt.claims"
+     *
+     * The second is the interesting one: `request.jwt.claims` is a placeholder GUC —
+     * Postgres knows no privileges for a parameter no extension has defined — so only a
+     * superuser may set one per role, and Supabase's `postgres` is not one.
+     *
+     * So the rule is that EVERY statement carries its own claim, which is what `withRole`
+     * is. This asserts the half that can be asserted here: the role sees nothing on a
+     * connection that asserts nothing, so a code path that forgets is a blank screen
+     * rather than an open door. `CCN-Registry: tests/consoleHandle.test.ts` is the other
+     * half — nothing may reach the raw handle without wrapping it.
      */
-    const [row] = await db.query<{ rolconfig: string[] | null }>(
-      `SELECT rolconfig FROM pg_roles WHERE rolname = 'ccn_console'`);
-    const config = row?.rolconfig ?? [];
-    expect(config, 'migration 0046 sets both GUCs on the role, because the pooler will '
-      + 'not carry them and a claimless connection reads nothing')
-      .toEqual(expect.arrayContaining([
-        'request.jwt.claims={"ccn_role":"operator"}',
-        'app.operator_id=operator',
-      ]));
+    const rows = await withRole(db, 'ccn_console', null, (tx) =>
+      tx.query(`SELECT id FROM households LIMIT 5`));
+    expect(rows, 'a claimless connection as this role must read nothing, since on the '
+      + 'deployment a claimless connection is the only kind there is').toHaveLength(0);
   });
 
   it('is still refused what it was never granted, claim or no claim', async () => {
