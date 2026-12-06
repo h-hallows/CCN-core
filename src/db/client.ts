@@ -115,11 +115,40 @@ export function openMigrationDb(): Promise<DbHandle> {
   return open(resolveMigrationConfig(process.env));
 }
 
+/**
+ * Whether to verify TLS, and the answer is yes for anything that is not this machine.
+ *
+ * THIS USED TO BE `/\bsslmode=require\b/.test(connectionString) ? … : undefined`, which
+ * reads as "honour what the connection string asks for" and is not what it does. With no
+ * `sslmode` in the string, `ssl` is `undefined`, and `pg` then falls through to
+ * `defaults.ssl`, which is **false** — so a connection string copied from the Supabase
+ * dashboard without `?sslmode=require` sends household health records, door codes and
+ * session token hashes across the public internet in cleartext. `.env.example` asks for
+ * the parameter, which is advice, and `resolveDatabaseConfig` accepts any non-empty
+ * string, so nothing checked. The `NODE_EXTRA_CA_CERTS` root-CA handling in both apps
+ * only engages once TLS is already on, so it could not rescue this either.
+ *
+ * Deciding from the HOST rather than from the query string means a deployer cannot forget
+ * it. Local hosts keep plain TCP, because a Docker Postgres on loopback has no
+ * certificate and requiring one would break every development database.
+ *
+ * Exported for `tests/tls.test.ts`, which is the only reason it is not inline.
+ */
+export function sslFor(connectionString: string): { rejectUnauthorized: true } | undefined {
+  let host: string;
+  try { host = new URL(connectionString).hostname; } catch { return { rejectUnauthorized: true }; }
+  const local = /^(localhost|127(?:\.\d+){3}|\[::1\]|::1|0\.0\.0\.0)$/.test(host)
+    || host.endsWith('.localhost') || host.endsWith('.local');
+  // An unparseable or empty host gets TLS: the failure mode of requiring it where it is
+  // not needed is a loud connection error, and of the reverse is a silent wiretap.
+  return local ? undefined : { rejectUnauthorized: true };
+}
+
 async function connectPostgres(connectionString: string): Promise<DbHandle> {
   const { Pool } = await import('pg');
   const pool = new Pool({
     connectionString,
-    ssl: /\bsslmode=require\b/.test(connectionString) ? { rejectUnauthorized: true } : undefined,
+    ssl: sslFor(connectionString),
     max: 8,
     // The RLS policies in migration 0001 check app.operator_id. Setting it as a startup
     // parameter means the connection is never usable without it. Doing the same from a

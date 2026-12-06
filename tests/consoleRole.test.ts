@@ -251,6 +251,39 @@ describe('what the login does not buy', () => {
       + 'is a change to write down, not a test to delete').toBeGreaterThan(0);
   });
 
+  it('carries the claim as a per-role default, since the pooler drops the startup option',
+    async () => {
+    /*
+     * Migration 0046. `src/db/client.ts` sets `request.jwt.claims` and `app.operator_id`
+     * as libpq startup options, and Supabase's pooler does not pass `options` through —
+     * measured on the deployed database, both ports, with and without: `claims` came back
+     * NULL every time, while `node-postgres` demonstrably puts the field in the startup
+     * packet. PGlite sets the same GUCs with `exec`, so no test here could have seen it.
+     *
+     * That costs nothing while the owner connects, because `rolbypassrls` ignores policy
+     * anyway. It is fatal the moment `DATABASE_URL` names this role: every statement
+     * outside `withRole` meets `operator_all FOR ALL USING (is_operator())` with no claim
+     * and returns zero rows — no error, blank panels. `/api/health` reads `_migrations`
+     * and `consumeMagicLink` reads `operator_links` on the raw handle, so the health
+     * check and sign-in would both have gone quiet.
+     *
+     * This is a catalogue assertion rather than a behavioural one, and deliberately so:
+     * a role default applies at LOGIN, and nothing in this suite logs in — `withRole`
+     * reaches the role with `SET LOCAL ROLE` on an already-open connection. So what can
+     * be pinned here is that the migration said it, which is what stops a later
+     * `ALTER ROLE ccn_console RESET ALL` from passing unnoticed.
+     */
+    const [row] = await db.query<{ rolconfig: string[] | null }>(
+      `SELECT rolconfig FROM pg_roles WHERE rolname = 'ccn_console'`);
+    const config = row?.rolconfig ?? [];
+    expect(config, 'migration 0046 sets both GUCs on the role, because the pooler will '
+      + 'not carry them and a claimless connection reads nothing')
+      .toEqual(expect.arrayContaining([
+        'request.jwt.claims={"ccn_role":"operator"}',
+        'app.operator_id=operator',
+      ]));
+  });
+
   it('is still refused what it was never granted, claim or no claim', async () => {
     // The same self-asserted claim, against the layer that does not consult it.
     await expect(withRole(db, 'ccn_console', null, async (tx) => {

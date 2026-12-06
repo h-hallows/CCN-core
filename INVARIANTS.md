@@ -281,10 +281,36 @@ It has its own test for that reason.
 
 **And the claim was never the lever people thought it was.** Converting the call sites
 turned up that core's `connect()` sets `request.jwt.claims` to the operator claim as a
-libpq STARTUP OPTION, permanent for the life of the connection. So the owner's connection
-has been asserting `ccn_role: operator` all along, and the matrix was inert twice over:
-exempt by `rolbypassrls`, and satisfied by a claim nobody had to earn. Either alone would
-have been enough to make it do nothing.
+libpq STARTUP OPTION, permanent for the life of the connection. So the connection has
+been asserting `ccn_role: operator` all along — on PGlite, where the GUCs are set with
+`exec`.
+
+**On the deployment it never arrived at all, which is worse and was measured rather than
+assumed.** Asked the deployed database what it received, as the owner, on both ports, with
+the options present and absent:
+
+| | `request.jwt.claims` | `app.operator_id` | `households` |
+|---|---|---|---|
+| 6543 pooler, options sent | NULL | NULL | 2 rows |
+| 6543 pooler, no options | NULL | NULL | 2 rows |
+| 5432 session, options sent | NULL | NULL | 2 rows |
+| 5432 session, no options | NULL | NULL | 2 rows |
+
+`node-postgres` does send them (`pg/lib/connection-parameters.js:151` puts `options` in the
+startup packet). Supabase's connection strings point at Supavisor on both ports, and
+Supavisor does not pass `options` through. So `is_operator()` has been FALSE on every
+statement this deployment has ever run, and `rolbypassrls` alone is the reason any of it
+worked. The matrix was inert twice over — exempt by the role, and keyed on a claim that
+was never set — and either alone would have been enough.
+
+That cost nothing while the owner connected and would have been fatal the moment
+`DATABASE_URL` named `ccn_console`: every statement outside `withRole` meets
+`operator_all FOR ALL USING (is_operator())` with no claim and returns zero rows, with no
+error and no log line. Measured as `ccn_console` before the fix: `households` 0 rows,
+`_migrations` 0 rows — which is `/api/health` and `consumeMagicLink` both going quiet.
+**Migration 0046** sets both GUCs as per-role defaults, applied by the server at login, so
+nothing has to cross a pooler that drops them. `withRole(…, null, …)` still clears the
+claim transaction-locally, so 0042's claimless lookup is unaffected.
 
 **The backstop is in, 6 December 2026.** `DATABASE_URL` names `ccn_console`, so the
 connection the applications open is the constrained one and a call site that forgets
