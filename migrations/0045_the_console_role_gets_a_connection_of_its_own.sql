@@ -1,0 +1,41 @@
+-- `ccn_console` gains a login, because `DATABASE_URL` is being pointed at it.
+--
+-- WHAT THIS COMPLETES. 0040 created the role with neither exemption, and the console's
+-- 113 call sites now run through `apps/registry/lib/consoleDb.ts`, which drops to it in
+-- a transaction. That makes the policy matrix apply to every statement the console
+-- issues THROUGH THAT HANDLE. It does nothing about a statement that does not: a call
+-- site added tomorrow that reaches `getDb()` directly is back on the owner's connection,
+-- with `rolbypassrls` and a permanent operator claim, and no test outside
+-- `tests/consoleHandle.test.ts` would notice.
+--
+-- The connection string is the backstop under that rule. Once `DATABASE_URL` names this
+-- role, a forgotten wrapper is a constrained statement rather than an unconstrained one,
+-- and the GRANTs refuse what the policies would have been asked to refuse.
+--
+-- 0040 said this was "a deployment decision" and left the role NOLOGIN. The decision is
+-- taken, so it belongs in the schema: an environment that applies these migrations and
+-- an environment that was hand-altered are the same environment, which is the whole
+-- argument for migrations over runbooks.
+--
+-- WHAT IS NOT HERE, AND MUST NEVER BE. The password. `LOGIN` without one authenticates
+-- nothing on any host configured for password authentication, which is every managed
+-- Postgres this ships on. The secret is set out of band —
+-- `scripts/mint-console-password.mjs` in CCN-Registry — and lives only in the deployment
+-- environment. A migration is a committed file; a committed credential is a published
+-- credential.
+--
+-- THE EXEMPTIONS ARE RE-ASSERTED, not assumed. `ALTER ROLE` is how an exemption would be
+-- added later, so the statement that grants the login is also the statement that says,
+-- at that same moment, what this role still must not be. `tests/consoleRole.test.ts`
+-- holds the same facts as assertions.
+ALTER ROLE ccn_console WITH LOGIN
+  NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+
+-- A role that can SET ROLE to the owner has every exemption back for the asking, and
+-- membership is inherited silently where an attribute is not. 0040 granted no
+-- membership; this says so in the schema, and the test asserts the empty set.
+--
+-- `pg_signal_backend` and the like are Supabase's business and are not touched: this
+-- revokes only what would widen THIS role, and a REVOKE of a membership that was never
+-- granted is a no-op rather than an error.
+REVOKE ccn_app FROM ccn_console;

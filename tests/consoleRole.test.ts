@@ -33,15 +33,62 @@ async function tables(): Promise<string[]> {
 
 describe('the role itself', () => {
   it('exists, and has neither exemption', async () => {
-    const [role] = await db.query<{ rolsuper: boolean; rolbypassrls: boolean; rolcanlogin: boolean }>(
-      `SELECT rolsuper, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname = 'ccn_console'`);
+    const [role] = await db.query<{
+      rolsuper: boolean; rolbypassrls: boolean; rolcanlogin: boolean;
+      rolcreatedb: boolean; rolcreaterole: boolean; rolreplication: boolean;
+    }>(
+      `SELECT rolsuper, rolbypassrls, rolcanlogin, rolcreatedb, rolcreaterole,
+              rolreplication
+         FROM pg_roles WHERE rolname = 'ccn_console'`);
     expect(role, 'migration 0040 did not create ccn_console').toBeTruthy();
     expect(role!.rolsuper, 'a superuser is exempt from every policy').toBe(false);
     expect(role!.rolbypassrls, 'the one attribute this role exists to not have')
       .toBe(false);
-    // NOLOGIN: it is reached by SET ROLE from the owner, not by a connection string of
-    // its own — until somebody issues one, which is a deployment decision.
-    expect(role!.rolcanlogin).toBe(false);
+
+    /*
+     * LOGIN, since migration 0045. This test said `false` for as long as 0040's
+     * "a deployment decision" was undecided, and the decision went the other way:
+     * `DATABASE_URL` names this role, so the connection the applications open is the
+     * constrained one and a call site that forgets `consoleDb()` is refused by the
+     * GRANTs instead of silently running as the owner.
+     *
+     * The flip is only safe because of the three lines under it. A login turns this
+     * role from something reachable by `SET ROLE` from an already-trusted connection
+     * into something reachable by anybody holding a password, so what it must NOT be
+     * stops being a detail of the role matrix and becomes the boundary itself. The
+     * password is not in this repository and is not in the migration — 0045 says why.
+     */
+    expect(role!.rolcanlogin, 'migration 0045 points DATABASE_URL at this role').toBe(true);
+    expect(role!.rolcreatedb).toBe(false);
+    expect(role!.rolcreaterole, 'CREATEROLE can grant itself anything short of superuser')
+      .toBe(false);
+    expect(role!.rolreplication, 'replication reads every row on disk, policies included')
+      .toBe(false);
+  });
+
+  it('is a member of no role, so it cannot SET ROLE its way back to the owner', async () => {
+    /*
+     * The exemptions above are role ATTRIBUTES, and attributes are not inherited through
+     * membership — which is exactly what makes this a separate assertion rather than a
+     * restatement. `GRANT postgres TO ccn_console` would not give this role
+     * `rolbypassrls`; it would give it the ability to `SET ROLE postgres` and have the
+     * attribute that way, in one statement, from inside the application's own
+     * connection. Every assertion in this file would still pass.
+     *
+     * So the rule is the empty set, not a list of forbidden memberships: a membership
+     * granted for a good reason is still a route out of the role matrix, and the place
+     * to argue about it is a migration that makes this test red.
+     */
+    const rows = await db.query<{ member_of: string }>(
+      `SELECT r.rolname AS member_of
+         FROM pg_auth_members m
+         JOIN pg_roles r ON r.oid = m.roleid
+         JOIN pg_roles c ON c.oid = m.member
+        WHERE c.rolname = 'ccn_console'
+        ORDER BY 1`);
+    expect(rows.map((r) => r.member_of),
+      'a membership here is a SET ROLE away from whatever that role is exempt from')
+      .toEqual([]);
   });
 
   it('is actually what statements run as when withRole is given it', async () => {
@@ -169,5 +216,48 @@ describe('the policies actually bite on it', () => {
       `SELECT count(*)::int AS n FROM sessions WHERE user_id = $1`, [u!.id]);
     expect(left!.n, 'the console must be able to end a session: sign-out, signing in on '
       + 'another device, and revoking somebody\'s portal access all do it').toBe(0);
+  });
+});
+
+describe('what the login does not buy', () => {
+  /*
+   * 0042's policies were justified in INVARIANTS.md partly by `ccn_console` being
+   * NOLOGIN — "reachable only by the console dropping into it". Migration 0045 gives it
+   * a login, so that half of the justification is gone and the remaining half has to be
+   * stated accurately rather than inherited.
+   *
+   * This is the test that keeps it accurate: a custom GUC is settable by ANY role, so
+   * `request.jwt.claims` is not a privilege boundary against whoever holds the connection
+   * string. It is a boundary against a CODE PATH that does not set it — which is what
+   * `lib/auth.ts` needs, since asking the database whether somebody is an operator while
+   * claiming to be one is circular.
+   *
+   * What the login actually buys is the GRANT layer: no DELETE outside `sessions`, no
+   * TRUNCATE anywhere, no CREATE in the schema. Those a claim cannot talk its way past.
+   */
+  it('cannot be stopped from asserting the operator claim itself', async () => {
+    const rows = await withRole(db, 'ccn_console', null, async (tx) => {
+      await tx.query(
+        `SELECT set_config('request.jwt.claims', '{"ccn_role":"operator"}', true)`);
+      return tx.query(`SELECT id FROM households LIMIT 5`);
+    });
+    expect(rows.length, 'if this is empty, a custom GUC has stopped being settable by an '
+      + 'ordinary role, and the policy layer is worth more than this file claims — which '
+      + 'is a change to write down, not a test to delete').toBeGreaterThan(0);
+  });
+
+  it('is still refused what it was never granted, claim or no claim', async () => {
+    // The same self-asserted claim, against the layer that does not consult it.
+    await expect(withRole(db, 'ccn_console', null, async (tx) => {
+      await tx.query(
+        `SELECT set_config('request.jwt.claims', '{"ccn_role":"operator"}', true)`);
+      return tx.query(`DELETE FROM disclosures WHERE false`);
+    })).rejects.toThrow(/permission denied/i);
+
+    await expect(withRole(db, 'ccn_console', null, async (tx) => {
+      await tx.query(
+        `SELECT set_config('request.jwt.claims', '{"ccn_role":"operator"}', true)`);
+      return tx.query(`CREATE TABLE claim_cannot_create (id int)`);
+    })).rejects.toThrow(/permission denied/i);
   });
 });

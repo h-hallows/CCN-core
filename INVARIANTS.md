@@ -209,6 +209,8 @@ What is actually protected today:
 | EXT intake writes (`withRole(..., 'ccn_app', null, …)`, migration 0032) | **Yes.** |
 | EXT rate limiter and operator notifications | No. Deliberate; see their call sites. |
 | REG, everywhere | **Yes**, since 4 December 2026. `consoleDb()` drops to `ccn_console` (migration 0040) with the operator claim, at all 113 call sites. |
+| REG's connection itself | **Partly**, since 6 December 2026. `DATABASE_URL` names `ccn_console` (migration 0045), so the GRANTs apply to every statement, including one that forgot its wrapper. The policies do not, since the claim is self-assertable. |
+| EXT's connection itself | No. Still the owner — two named blockers, below. |
 
 The fix is an application role that does not bypass. `ccn_app` cannot be it — the console
 writes to tables it has no GRANT on, `sessions` among them, and this file forbids adding
@@ -263,8 +265,16 @@ delete.
 Naming a role in a policy is new in this schema and deliberate: every policy in 0003 is
 keyed on a claim, which is right for four audiences sharing one role. 0042's are a
 different statement — "this Postgres role may see these rows without claiming anything" —
-and safe only because `ccn_console` is NOLOGIN and reachable only by the console dropping
-into it. Sabotage found that one of the two policies was deciding nothing on its own,
+and were justified here partly by `ccn_console` being NOLOGIN and reachable only by the
+console dropping into it. **Migration 0045 gives it a login, so that half of the
+justification is gone**, and what is left has to be said accurately rather than inherited:
+a custom GUC is settable by any role, so `request.jwt.claims` is not a boundary against
+whoever holds the connection string — they can assert the operator claim in one statement.
+It is a boundary against a CODE PATH that does not set it, which is exactly what
+`lib/auth.ts` needs. `tests/consoleRole.test.ts` asserts both halves: the role talks its
+way past the policies with a claim it set itself, and is still refused the `DELETE` and
+the `CREATE` it was never granted. The GRANT layer is what the login buys; the policy layer
+is not. Sabotage found that one of the two policies was deciding nothing on its own,
 because every lookup joins `users`: the session policy matters for `sessions` read alone,
 which no code does today and which is the obvious way a future lookup would be written.
 It has its own test for that reason.
@@ -276,12 +286,36 @@ has been asserting `ccn_role: operator` all along, and the matrix was inert twic
 exempt by `rolbypassrls`, and satisfied by a claim nobody had to earn. Either alone would
 have been enough to make it do nothing.
 
-**What is still owed**, and it is smaller than it was: `DATABASE_URL` still points at the
-owner. It is now the backstop rather than the mechanism — with the wrappers in, a call
-site that forgot to use `consoleDb()` would be unprotected again, and a constrained
-connection string is what would refuse it. Pointing it at `ccn_console` needs the role to
-be given a password and a login, and should be verified against the live console rather
-than inferred.
+**The backstop is in, 6 December 2026.** `DATABASE_URL` names `ccn_console`, so the
+connection the applications open is the constrained one and a call site that forgets
+`consoleDb()` is refused by the GRANTs instead of silently running as the owner. Migration
+0045 grants the login and re-asserts, in the same statement, every attribute the role must
+not have; `CCN-Registry: scripts/mint-console-password.mjs` sets the password out of band
+and proves the credential it produced is narrower before writing it anywhere — it connects
+as the role, reads `households` and `_migrations`, and is refused `DELETE` on
+`disclosures`.
+
+Be precise about what that buys, because the loose version of this sentence is how I16
+came to exist. It buys the **GRANT** layer on every statement, wrapper or no wrapper: no
+`DELETE` outside `sessions`, no `TRUNCATE` anywhere, no `CREATE` in the schema, and no DDL
+— which is also why `DIRECT_URL` stays the owner, since migrations are DDL. It does **not**
+buy the policy layer against anybody holding the connection string, who can set the claim
+themselves. And it does not make `consoleDb()` optional: the wrapper is what sets the claim
+and drops the role deliberately, and `tests/consoleHandle.test.ts` is still the rule.
+
+**The public platform cannot have the same backstop yet, and the reasons are specific
+rather than a matter of effort.** `ccn_console` would break EXT in two places. Its portal
+and intake paths do `SET LOCAL ROLE ccn_app` (`CCN-external: lib/portalDb.ts`,
+`lib/intake.ts`), and `ccn_console` is a member of no role — the empty set that stops it
+reaching the owner stops it reaching `ccn_app` as well, and a role cannot `SET ROLE` to a
+role it is not a member of. And `CCN-external: lib/rateLimit.ts` deletes from
+`rate_limit_hits`, where `ccn_console` has `DELETE` on `sessions` alone.
+
+So EXT needs either `GRANT ccn_app TO ccn_console` plus that one DELETE, or a fourth role
+of its own. The membership is harmless in privilege terms — `ccn_app`'s grants are a
+subset of `ccn_console`'s, and `ccn_app` is exempt from nothing — but it makes
+`tests/consoleRole.test.ts`' empty-set assertion red on purpose, which is where the
+argument belongs. Writing it down here is not the same as having done it.
 
 ## Rules for contributors
 
