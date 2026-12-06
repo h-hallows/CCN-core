@@ -52,7 +52,12 @@ describe('the role itself', () => {
      * constrained one and a call site that forgets `consoleDb()` is refused by the
      * GRANTs instead of silently running as the owner.
      *
-     * The flip is only safe because of the three lines under it. A login turns this
+     * The flip is only safe because of the lines under it, and on a managed Postgres
+     * this file is the ONLY place they can live: `postgres` on Supabase is not a
+     * superuser, and Postgres refuses an `ALTER ROLE` that so much as mentions
+     * SUPERUSER, BYPASSRLS or REPLICATION from a role that lacks it — even to set the
+     * default. 0045 tried and the deployed database rejected the migration. A rule the
+     * schema cannot state is a rule a test has to. A login turns this
      * role from something reachable by `SET ROLE` from an already-trusted connection
      * into something reachable by anybody holding a password, so what it must NOT be
      * stops being a detail of the role matrix and becomes the boundary itself. The

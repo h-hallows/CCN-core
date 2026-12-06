@@ -24,12 +24,32 @@
 -- environment. A migration is a committed file; a committed credential is a published
 -- credential.
 --
--- THE EXEMPTIONS ARE RE-ASSERTED, not assumed. `ALTER ROLE` is how an exemption would be
--- added later, so the statement that grants the login is also the statement that says,
--- at that same moment, what this role still must not be. `tests/consoleRole.test.ts`
--- holds the same facts as assertions.
-ALTER ROLE ccn_console WITH LOGIN
-  NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+-- THE EXEMPTIONS CANNOT BE RE-ASSERTED HERE, AND THAT IS NOT A STYLE CHOICE. This
+-- statement was first written as
+--
+--   ALTER ROLE ccn_console WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+--     NOREPLICATION;
+--
+-- on the reasoning that `ALTER ROLE` is how an exemption would be added later, so the
+-- statement granting the login should also say what the role must not be. The deployed
+-- database refused the whole migration:
+--
+--   ERROR:  permission denied to alter role
+--   DETAIL: Only roles with the SUPERUSER attribute may alter roles with the SUPERUSER
+--           attribute.
+--
+-- Postgres checks whether the SUPERUSER attribute is MENTIONED, not whether it is being
+-- granted, and the same holds for BYPASSRLS and REPLICATION. Supabase's `postgres` is
+-- `rolsuper = false`, so it cannot write `NOSUPERUSER` even as a no-op. 0040's CREATE
+-- ROLE got away with the same words because creating a role without an attribute is not
+-- altering one.
+--
+-- So on a managed Postgres the schema cannot state this rule, and the only place it can
+-- live is a test. `tests/consoleRole.test.ts` asserts all six attributes and the empty
+-- membership set, and a migration that widened the role would make it red — which is
+-- where this has to be checked, since the migration that did the widening would be the
+-- one that was allowed to run.
+ALTER ROLE ccn_console WITH LOGIN;
 
 -- A role that can SET ROLE to the owner has every exemption back for the asking, and
 -- membership is inherited silently where an attribute is not. 0040 granted no
