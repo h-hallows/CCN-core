@@ -22,8 +22,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  assertClaims, CLAIMS, claim, claimsOn, resolveClaims, withheldClaims,
-  type Claim, type ClaimResolvers,
+  assertClaims, CLAIMS, claim, claimsOn, INVARIANT_TEST_IDS, resolveClaims,
+  withheldClaims, type Claim, type ClaimResolvers,
 } from '../src/claims';
 import {
   FORBIDDEN_COPY, findIdentifierHits, NEVER_ALLOWED,
@@ -123,6 +123,51 @@ describe('the register itself', () => {
         expect(s, `${c.id}: "${s}" is not a route or "*"`).toMatch(/^(\*|\/[\w\-/[\]]*)$/);
       }
     }
+  });
+
+  it('ships a test-id manifest that matches its own suite, in both directions', () => {
+    /*
+     * FOUND BY RUNNING THE GATE, which is the only way this class of thing surfaces.
+     * The public platform's build resolves a structural claim by looking for the test it
+     * names — in its own `tests/` and in `node_modules/@h-hallows/core/tests`. The second
+     * does not exist: this package's `files` field ships `src`, `migrations` and
+     * `INVARIANTS.md`. Two claims failed the gate for a reason that was entirely about
+     * packaging, and shipping the whole suite to answer "does this id exist" would have
+     * been the wrong fix.
+     *
+     * So the ids are data in `src/claims/testIds.mjs`, and this is what stops the data
+     * drifting from the tests. Both directions, because each failure is silent in its own
+     * way: an id in the manifest that no test carries un-binds a sentence on a website,
+     * and a test id this package uses that the manifest lacks fails an application's
+     * build for no reason it can diagnose.
+     */
+    const suite = readdirSync(join(ROOT, 'tests'))
+      .filter((f) => /\.test\.tsx?$/.test(f))
+      .map((f) => readFileSync(join(ROOT, 'tests', f), 'utf8'))
+      .join('\n');
+
+    const missingFromSuite = INVARIANT_TEST_IDS.filter((id) => !suite.includes(id));
+    expect(
+      missingFromSuite,
+      'the manifest names a test this suite does not carry, which un-binds a published '
+      + 'sentence while every check here still passes',
+    ).toEqual([]);
+
+    /*
+     * The reverse. An id is anything shaped like one of ours — `I5.`, `T61.` — appearing
+     * in an `it(` or `describe(` title. Matched on the shape rather than on a list,
+     * because a list of shapes is the thing that would drift next.
+     */
+    const used = new Set(
+      [...suite.matchAll(/(?:it|describe)\(\s*['"`]((?:I|T)\d+\.[a-z0-9-]+)/g)]
+        .map((m) => m[1]!),
+    );
+    const missingFromManifest = [...used].filter((id) => !INVARIANT_TEST_IDS.includes(id));
+    expect(
+      missingFromManifest,
+      'this suite carries a bindable test id that the manifest does not list, so an '
+      + 'application binding a claim to it would fail its own build',
+    ).toEqual([]);
   });
 
   it('resolves every `test` binding to a test that exists in this suite', async () => {

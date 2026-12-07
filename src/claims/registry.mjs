@@ -238,7 +238,19 @@ export const CLAIMS = [
     binding: {
       via: 'citation',
       statute: 'Civ. Code § 1812.5095(h)',
-      textPath: 'content/statutory/h-statement.md',
+      /*
+       * THE FILE THAT ACTUALLY CARRIES IT. This said `content/statutory/h-statement.md`,
+       * a path I invented, and the build gate said so on its first run against the live
+       * database: "missing or empty". The real text is
+       * `content/statutory/referral-agency-line.ts`, which sets the § 1812.5095(h) line
+       * and the § 1812.533(b)(2) name-and-contact element beside it, because neither is
+       * optional and they are two elements rather than one.
+       *
+       * Which is the citation binding doing its job on itself: a claim that cites a
+       * provision over a file that does not exist is exactly the drift it exists to
+       * catch, and it caught the person who wrote it.
+       */
+      textPath: 'content/statutory/referral-agency-line.ts',
     },
     surfaces: ['*'],
     review: 'on-change',
