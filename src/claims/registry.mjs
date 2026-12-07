@@ -203,17 +203,18 @@ export const CLAIMS = [
     review: 'on-change',
     owner: 'counsel',
     /*
-     * WITHHELD, AND THE REASON IS A CONFLICT BETWEEN TWO CONTROLS. The role exists and
-     * provably cannot read `consents` — but the console is not a member of it, so the
-     * match path does not run there yet, because `tests/consoleRole.test.ts` asserts the
-     * console is a member of no role at all. Granting the membership is a change to a
-     * security invariant's definition and it is the operator's decision, not a
-     * migration's.
+     * WITHHELD UNTIL 7 DECEMBER 2026, AND THIS IS WHAT THE MECHANISM IS FOR. The role
+     * existed and provably could not read `consents`, but the console was not a member
+     * of it, so the match path did not run there — and `tests/consoleRole.test.ts`
+     * asserted the console was a member of no role at all. The sentence was therefore
+     * true of the schema's intent and not of the running system, which is exactly the
+     * gap a register keeps off a page.
      *
-     * Until then this sentence is true of the schema's intent and not yet of the running
-     * system, which is exactly the gap the register exists to keep off a page.
+     * The operator was asked and allowed the membership. Migration 0054 grants it, the
+     * invariant is now a subset rule with the argument written into the test, and
+     * `shortlistFor` and the publish path both drop to `ccn_match` for the length of the
+     * screen. So the claim renders.
      */
-    withheldUntil: 'the match path runs as ccn_match — see migration 0052',
   },
 
   /* -------------------------------------------------------------------------------

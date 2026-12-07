@@ -73,4 +73,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0051_a_public_review_names_no_nurse.sql',
   '0052_the_matcher_cannot_see_who_agreed_to_be_advertised.sql',
   '0053_the_next_introduction_is_the_commitment.sql',
+  '0054_the_console_may_step_down_into_the_matcher.sql',
 ];

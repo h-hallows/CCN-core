@@ -71,19 +71,46 @@ describe('the role itself', () => {
       .toBe(false);
   });
 
-  it('is a member of no role, so it cannot SET ROLE its way back to the owner', async () => {
+  it('is a member only of a role that is strictly weaker than itself', async () => {
     /*
+     * THIS RULE USED TO BE THE EMPTY SET, and the reasoning for that is worth keeping
+     * because it is still most of the reasoning for this one.
+     *
      * The exemptions above are role ATTRIBUTES, and attributes are not inherited through
      * membership — which is exactly what makes this a separate assertion rather than a
      * restatement. `GRANT postgres TO ccn_console` would not give this role
      * `rolbypassrls`; it would give it the ability to `SET ROLE postgres` and have the
      * attribute that way, in one statement, from inside the application's own
-     * connection. Every assertion in this file would still pass.
+     * connection. Every other assertion in this file would still pass.
      *
-     * So the rule is the empty set, not a list of forbidden memberships: a membership
-     * granted for a good reason is still a route out of the role matrix, and the place
-     * to argue about it is a migration that makes this test red.
+     * The empty set needs no judgement about any particular role, which is what made it
+     * a good rule. Its own note ended: "the place to argue about it is a migration that
+     * makes this test red."
+     *
+     * MIGRATION 0054 IS THAT MIGRATION, and the operator allowed it on 7 December 2026.
+     * The argument is that direction matters and is checkable. `ccn_match` is the role
+     * the shortlist computation drops into so that "does marketing consent affect
+     * matching" has an answer in the catalogue rather than in a promise — conditioning
+     * referrals on agreeing to appear in the registry's advertising is a control
+     * indicium under § 1812.5095(b), and the policy answer to it is unprovable. That
+     * role has no attributes, cannot log in, holds SELECT on five tables and no write
+     * anywhere. `SET ROLE ccn_match` is a step DOWN, and refusing it would mean refusing
+     * the only provable form the boundary can take.
+     *
+     * So the rule is the SUBSET, which is the property that made the empty set right in
+     * the first place: a role the console may drop into must hold no privilege the
+     * console does not already hold, must have no attribute, and must not be able to log
+     * in. All three are asked of the catalogue rather than of the role's name, so a
+     * second membership in something stronger still fails here. The name list is belt
+     * and braces — it makes a new membership a deliberate edit to this file rather than
+     * a passing one.
      */
+    const ALLOWED: Record<string, string> = {
+      ccn_match: 'migration 0054, allowed by the operator — the shortlist computation '
+        + 'runs as this role so that it provably cannot read marketing consent. '
+        + 'Read-only on five tables, no attributes, no login.',
+    };
+
     const rows = await db.query<{ member_of: string }>(
       `SELECT r.rolname AS member_of
          FROM pg_auth_members m
@@ -91,9 +118,120 @@ describe('the role itself', () => {
          JOIN pg_roles c ON c.oid = m.member
         WHERE c.rolname = 'ccn_console'
         ORDER BY 1`);
-    expect(rows.map((r) => r.member_of),
-      'a membership here is a SET ROLE away from whatever that role is exempt from')
+
+    const unexplained = rows.map((r) => r.member_of).filter((name) => !(name in ALLOWED));
+    expect(unexplained,
+      'a membership here is a SET ROLE away from whatever that role is exempt from. If '
+      + 'it is deliberate, it needs a migration, an operator who said yes, and an entry '
+      + 'in ALLOWED with both.')
       .toEqual([]);
+
+    for (const { member_of: name } of rows) {
+      const [attrs] = await db.query<{
+        is_super: boolean; bypass: boolean; can_login: boolean; repl: boolean;
+      }>(
+        `SELECT rolsuper AS is_super, rolbypassrls AS bypass, rolcanlogin AS can_login,
+                rolreplication AS repl
+           FROM pg_roles WHERE rolname = $1`, [name]);
+      expect(attrs, `${name} does not exist`).toBeTruthy();
+      expect(attrs!.is_super, `${name} is a superuser`).toBe(false);
+      expect(attrs!.bypass, `${name} bypasses row-level security`).toBe(false);
+      expect(attrs!.repl, `${name} can replicate, which reads every row on disk`)
+        .toBe(false);
+      expect(attrs!.can_login, `${name} can log in, so it is also a credential`)
+        .toBe(false);
+
+      /*
+       * The subset itself. Every table privilege the member role holds must also be held
+       * by the console — a membership in a role with a privilege the console lacks is a
+       * widening, whatever the role is called and whatever the migration says about it.
+       */
+      const widening = await db.query<{ table_name: string; privilege_type: string }>(
+        `SELECT g.table_name, g.privilege_type
+           FROM information_schema.role_table_grants g
+          WHERE g.grantee = $1
+            AND NOT EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants mine
+               WHERE mine.grantee = 'ccn_console'
+                 AND mine.table_name = g.table_name
+                 AND mine.privilege_type = g.privilege_type)
+          ORDER BY 1, 2`, [name]);
+      expect(widening.map((w) => `${w.table_name}.${w.privilege_type}`),
+        `${name} holds a privilege ccn_console does not, so dropping into it is a step up`)
+        .toEqual([]);
+    }
+  });
+
+  it('still catches a membership that would be a step up', async () => {
+    /*
+     * THE PLANTED CASE, because a rule that was relaxed has to prove it still refuses
+     * what it was relaxed from. Two limbs, planted separately:
+     *
+     *   a privilege the console does not hold  — DELETE on `disclosures`, which 0040
+     *                                            withholds from the console on purpose
+     *   the ability to log in                  — a membership in a role that is also a
+     *                                            credential
+     *
+     * The owning role would have been the obvious plant and Postgres refuses it: 0040
+     * grants `ccn_console` TO the owner, so granting the owner to `ccn_console` is a
+     * circular membership — "role postgres is a member of role ccn_console". Which is
+     * itself a small reassurance about the original worry, and not one to rely on.
+     */
+    await db.query(`DROP ROLE IF EXISTS plant_stronger`);
+    await db.query(`CREATE ROLE plant_stronger NOLOGIN`);
+    await db.query(`GRANT DELETE ON TABLE disclosures TO plant_stronger`);
+    await db.query(`GRANT plant_stronger TO ccn_console`);
+    try {
+      const widening = await db.query<{ table_name: string; privilege_type: string }>(
+        `SELECT g.table_name, g.privilege_type
+           FROM information_schema.role_table_grants g
+          WHERE g.grantee = 'plant_stronger'
+            AND NOT EXISTS (
+              SELECT 1 FROM information_schema.role_table_grants mine
+               WHERE mine.grantee = 'ccn_console'
+                 AND mine.table_name = g.table_name
+                 AND mine.privilege_type = g.privilege_type)`);
+      expect(
+        widening.map((w) => `${w.table_name}.${w.privilege_type}`),
+        'the subset limb did not see a privilege the console lacks, so it is not a rule',
+      ).toContain('disclosures.DELETE');
+
+      // And the name limb: it is not on the allow-list, so it fails before the
+      // catalogue is even consulted.
+      const rows = await db.query<{ member_of: string }>(
+        `SELECT r.rolname AS member_of
+           FROM pg_auth_members m
+           JOIN pg_roles r ON r.oid = m.roleid
+           JOIN pg_roles c ON c.oid = m.member
+          WHERE c.rolname = 'ccn_console'`);
+      expect(rows.map((r) => r.member_of)).toContain('plant_stronger');
+    } finally {
+      await db.query(`REVOKE plant_stronger FROM ccn_console`);
+      await db.query(`REVOKE ALL ON TABLE disclosures FROM plant_stronger`);
+      await db.query(`DROP ROLE plant_stronger`);
+    }
+
+    await db.query(`DROP ROLE IF EXISTS plant_credential`);
+    await db.query(`CREATE ROLE plant_credential LOGIN`);
+    await db.query(`GRANT plant_credential TO ccn_console`);
+    try {
+      const [attrs] = await db.query<{ can_login: boolean }>(
+        `SELECT rolcanlogin AS can_login FROM pg_roles WHERE rolname = 'plant_credential'`);
+      expect(attrs!.can_login,
+        'the login limb did not see a role that is also a credential').toBe(true);
+    } finally {
+      await db.query(`REVOKE plant_credential FROM ccn_console`);
+      await db.query(`DROP ROLE plant_credential`);
+    }
+
+    // Back to one membership, which is the state the rule above asserts.
+    const after = await db.query<{ member_of: string }>(
+      `SELECT r.rolname AS member_of
+         FROM pg_auth_members m
+         JOIN pg_roles r ON r.oid = m.roleid
+         JOIN pg_roles c ON c.oid = m.member
+        WHERE c.rolname = 'ccn_console'`);
+    expect(after.map((r) => r.member_of)).toEqual(['ccn_match']);
   });
 
   it('is actually what statements run as when withRole is given it', async () => {
