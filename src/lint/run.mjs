@@ -17,6 +17,8 @@ import {
   copyTermsFor, EMPLOYEE_TERM, findIdentifierHits, isIdentifierGateFile, isStatutoryPath,
   LINTED_EXTENSIONS,
 } from './forbidden.mjs';
+import { findClaimLiteralHits } from './claimLiterals.mjs';
+import { CLAIMS } from '../claims/registry.ts';
 
 const ROOT = process.cwd();
 const targets = process.argv.slice(2);
@@ -91,6 +93,8 @@ function locate(text, index) {
 }
 
 const findings = [];
+/** R21 in editorial content: printed with a count, never a build failure. */
+const warnings = [];
 
 for (const target of targets) {
   for (const file of walk(resolve(ROOT, target))) {
@@ -138,6 +142,48 @@ for (const target of targets) {
      * The gate files are the other half: the tests that list these names in SQL in order
      * to assert no table or column carries one.
      */
+    /*
+     * R21 — AN ASSERTION ABOUT THE SERVICE COMES FROM THE CLAIMS REGISTER.
+     *
+     * TWO SEVERITIES, AND THE SPLIT IS MEASURED RATHER THAN CHOSEN. Run over the public
+     * platform the first time, this rule found 141 sentences in 36 files. Thirty of them
+     * are on the pages a buyer reads — and one was a response-time promise, "we aim to
+     * call back within the hour and put names forward the same day", published with
+     * nothing measuring it, which is the exact defect work order 04 was written about.
+     * The other hundred-odd are long-form editorial prose in `content/crossed/`, the ten
+     * curated area pages, where first-person sentences are the writing rather than the
+     * claims.
+     *
+     * So: an ERROR under `app/` and `components/`, which is where a claim renders and
+     * where drift arrives; a WARNING under `content/`, counted and printed, because
+     * registering or rewriting a hundred paragraphs is a writer's task and a rule that
+     * turns it into a red build on the day it ships is a rule somebody deletes. The
+     * backlog is visible either way, which is the difference between a warning and
+     * silence.
+     */
+    /*
+     * SCOPED TO WHAT A READER SEES, which the first run of this rule made unavoidable:
+     * pointed at the whole of core it flagged twenty test NAMES — `it('refuses every
+     * shorter way of asking the same question')` reads exactly like a claim and is not
+     * copy at all. A rule that fires on test titles is a rule nobody keeps.
+     *
+     * So R21 applies to `app/`, `components/` and `content/` and nowhere else, which is
+     * also what work order 04 § T44 specifies. The copy and identifier rules above keep
+     * their own wider scope: those are exact strings, and a forbidden word in a test
+     * title is still a forbidden word somebody will copy onto a page.
+     */
+    const rendersToAReader = /(^|\/)(app|components|content)\//.test(rel);
+    if (rendersToAReader && !/\.test\.[jt]sx?$/.test(rel)
+        && (ext === '.tsx' || ext === '.ts' || ext === '.mdx')) {
+      const editorial = rel.startsWith('content/') || rel.includes('/content/');
+      for (const hit of findClaimLiteralHits(raw, { claims: CLAIMS })) {
+        (editorial ? warnings : findings).push({
+          file: rel, line: hit.line, col: 1, invariant: 'R21',
+          message: `unregistered claim: "${hit.match}" — ${hit.why}`,
+        });
+      }
+    }
+
     if (ext === '.md' || ext === '.txt' || ext === '.json'
         || isStatutoryPath(rel) || isIdentifierGateFile(rel)) continue;
     for (const hit of findIdentifierHits(text)) {
@@ -150,8 +196,27 @@ for (const target of targets) {
   }
 }
 
+/*
+ * Warnings print whether or not anything failed, and they print a COUNT first. A list of
+ * a hundred lines scrolls past; a number that went from 141 to 138 is something somebody
+ * can work against.
+ */
+if (warnings.length > 0) {
+  console.warn(
+    `ccn-lint: ${warnings.length} unregistered claim`
+    + `${warnings.length === 1 ? '' : 's'} in editorial content (R21, warning)\n`
+    + '  Each is a sentence asserting something about the service with nothing bound to '
+    + 'it.\n  Register it in CCN-core src/claims/registry.ts or rewrite it. This is a '
+    + "writer's\n  task; it does not fail the build.\n",
+  );
+  for (const w of warnings.slice(0, 10)) {
+    console.warn(`  ${w.file}:${w.line}  ${w.message.slice(0, 140)}`);
+  }
+  if (warnings.length > 10) console.warn(`  … and ${warnings.length - 10} more\n`);
+}
+
 if (findings.length === 0) {
-  console.log(`ccn-lint: clean (I1, I2, I7, I8, I9) — ${targets.join(' ')}`);
+  console.log(`ccn-lint: clean (I1, I2, I7, I8, I9, R21) — ${targets.join(' ')}`);
   process.exit(0);
 }
 
