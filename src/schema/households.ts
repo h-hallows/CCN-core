@@ -1,5 +1,7 @@
 /** Spec § 3.4 — households and cases, plus the referral partners households arrive from. */
-import { check, date, index, integer, numeric, pgTable, text, timestamp, uuid, boolean } from 'drizzle-orm/pg-core';
+import {
+  boolean, check, date, index, integer, numeric, pgTable, text, timestamp, uuid,
+} from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 import { careType, caseStatus, endReason, endedBy, paymentMethod, shiftBlock, urgency } from './enums';
 import { providers } from './providers';
@@ -78,6 +80,13 @@ export const cases = pgTable('cases', {
   endedBy: endedBy('ended_by'),
   endReason: endReason('end_reason'),
   endReasonNote: text('end_reason_note'),
+  /**
+   * Days from the first introduction during which further introductions carry no
+   * additional referral fee — migration 0053, and the published commitment is bound to
+   * it. Never "we will replace them": I4 says the registry cannot end a
+   * household–provider relationship, so the obligation is the next introduction.
+   */
+  rereferralWindowDays: integer('rereferral_window_days').notNull().default(14),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
@@ -86,6 +95,26 @@ export const cases = pgTable('cases', {
   check('cases_needs_authored_by_household', sql`${t.needsAuthoredBy} = 'household'`),
   check('cases_fee_charged_to_household', sql`${t.feeChargedTo} = 'household'`),
 ]);
+
+/**
+ * A household saying the match is not working — migration 0053.
+ *
+ * The registry's answer is the next introduction, never ending the engagement, which is
+ * I4 and one of the nine factors. `reason` is the household's own words and deliberately
+ * not a vocabulary: a dropdown of reasons is a provider performance rating with the user
+ * interface of a form, and rolled up per provider it is I7 defeated through a side door.
+ * There is no provider policy on the table and the matcher's role has no access to it.
+ */
+export const rereferralRequests = pgTable('rereferral_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  caseId: uuid('case_id').notNull().references(() => cases.id),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+  reason: text('reason'),
+  requestedBy: text('requested_by').notNull(),
+  fulfilledAt: timestamp('fulfilled_at', { withTimezone: true }),
+  /** Refused inside the window by `trg_rereferral_free_window`. */
+  feeCharged: boolean('fee_charged').notNull().default(false),
+}, (t) => [index('rereferral_requests_case_idx').on(t.caseId, t.requestedAt)]);
 
 /**
  * § 3.5 — BLOCKED SURFACE, see /DEFERRED.md. The table exists so the schema accepts

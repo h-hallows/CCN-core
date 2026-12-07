@@ -67,6 +67,21 @@ export const AUDIT_ENTITIES = {
     byHousehold: CASES_OF,
     byProvider: null,
   },
+  /*
+   * A family saying the match is not working — migration 0053. Audited, and audited by
+   * HOUSEHOLD only: the trail of who read it must exist, because what is in it is the
+   * household's own words about a working relationship, and it must not be reachable by
+   * provider, because a provider trail that surfaced it would be I7 defeated through the
+   * audit screen rather than through a report.
+   */
+  rereferral_request: {
+    table: 'rereferral_requests',
+    label: 'Re-referral request',
+    byHousehold: `SELECT rr.id FROM rereferral_requests rr
+                    JOIN cases c ON c.id = rr.case_id
+                   WHERE c.household_id = $1`,
+    byProvider: null,
+  },
   inquiry: {
     table: 'inquiries',
     label: 'Enquiry',

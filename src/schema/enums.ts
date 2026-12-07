@@ -109,3 +109,20 @@ export const adMedium = pgEnum('ad_medium', [
  * a fifth role added later gets the portal, which is the safe direction.
  */
 export const sessionAudience = pgEnum('session_audience', ['console', 'portal']);
+
+/**
+ * How an enquiry arrived, and where it ended. Migration 0050.
+ *
+ * Enums rather than text because a channel nobody meant is then a constraint violation
+ * at the moment it is written rather than a bucket in a report nobody can explain. Only
+ * `engaged` is derived; the other four outcomes are an operator's judgement about a
+ * family who stopped replying or wanted something this registry does not do, and no row
+ * in this database records that.
+ */
+export const inquiryChannel = pgEnum('inquiry_channel', [
+  'web_form', 'phone', 'referral_partner', 'email',
+]);
+
+export const inquiryOutcome = pgEnum('inquiry_outcome', [
+  'engaged', 'declined', 'no_fit', 'lapsed', 'out_of_scope',
+]);

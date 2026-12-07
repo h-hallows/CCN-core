@@ -92,6 +92,51 @@ Two of those terms are about licensure rather than employment:
 - **the bond and licence terms** are barred from advertising outright by
   § 1812.5095(i)–(j).
 
+## I18 — a public review attaches to the registry, never to a nurse
+
+**No publicly rendered review may name, identify or be attributable to an individual
+provider, and no provider's record may aggregate public review data.**
+
+§ 1812.5095(b)(1) and (b)(6). A public review naming a nurse is the registry publishing
+an account of her work as its own service quality — which is employment and supervision
+read back from the outside, and a nine-factor analysis reads it that way whatever the
+contract says.
+
+It also **defeats I7 through a side door**, and that is the part worth stating. I7 keeps
+satisfaction feedback out of provider discipline on the internal path: `referral_feedback`
+is immutable, carries `use_restriction = 'referral_decisions_only'`, and has no aggregate
+anywhere. A five-star page saying "Anthony was wonderful" is the same information on the
+public path, where it becomes a rating whether or not anybody built one. Without I18, I7
+holds in the console and falls over on the website.
+
+The live WordPress property publishes a named caregiver. That is the case this invariant
+is written from.
+
+**Enforced in the schema, migration 0051.** `testimonials` has no column that could point
+at a provider — absent rather than nullable, because a nullable column is a column
+somebody fills in and an aggregate is one `GROUP BY` away — and
+`trg_review_names_no_provider` refuses a body or an attribution containing a word within
+one edit of a referred provider's first name. `within_one_edit` is hand-rolled rather than
+`fuzzystrmatch`, which the embedded test engine does not have: an invariant that behaves
+differently in test and in production is not one.
+
+The rule is **deliberately conservative**. It ignores words shorter than four characters,
+because short names collide with ordinary English within one edit — "Ann" and "and", "Ida"
+and "idea" — and a gate that refuses a review for containing "and" is a gate somebody
+turns off. What it therefore misses, "the lady who comes on Tuesdays", no database can
+catch; the gate for that is a person, and this invariant is what tells them to look.
+
+**On the number.** Work order 04 calls this I13. That number has been in use here since
+the surety-bond rule was folded into I9, so this is I18, and the mapping is recorded
+rather than left for somebody to rediscover by finding two I13s.
+
+**Why `testimonials` rather than a new `reviews` table.** The work order specifies a new
+table with `subject` constant `'registry'` and no `provider_id`. This schema already had
+it under another name: `testimonials` (migration 0002) is household-scoped, carries a
+consent id, and has never had a provider column — its own comment said "never attributed
+to a named provider". A second public-praise table would have meant one invariant across
+two tables and the next person publishing a review picking whichever they found first.
+
 ## I14 — a document is evidence
 
 Migration 0015. The § 1812.5095 file has to be able to produce what it refers to: a

@@ -55,7 +55,7 @@ import type { DbHandle, Tx } from './client';
 import type { Claims } from './client';
 
 /** Who the statements run as. See the note above on why these differ. */
-export type RoleName = 'operator' | 'ccn_app' | 'ccn_console';
+export type RoleName = 'operator' | 'ccn_app' | 'ccn_console' | 'ccn_match';
 
 /**
  * The roles that are an actual `SET LOCAL ROLE`, as opposed to a claim.
@@ -64,7 +64,7 @@ export type RoleName = 'operator' | 'ccn_app' | 'ccn_console';
  * a change to this line instead of a silent third case falling through to "claim only" —
  * which is the shape of the defect this module documents.
  */
-const POSTGRES_ROLES: readonly RoleName[] = ['ccn_app', 'ccn_console'];
+const POSTGRES_ROLES: readonly RoleName[] = ['ccn_app', 'ccn_console', 'ccn_match'];
 
 export async function withRole<T>(
   handle: DbHandle,

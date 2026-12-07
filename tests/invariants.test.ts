@@ -301,7 +301,7 @@ describe('I6 — the fee is charged to the household', () => {
     );
   });
 
-  it('no column anywhere deducts from provider earnings', async () => {
+  it('I6.no-provider-charge: no column anywhere deducts from provider earnings', async () => {
     const rows = await db.query<{ table_name: string; column_name: string }>(
       `SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = current_schema()
@@ -309,6 +309,39 @@ describe('I6 — the fee is charged to the household', () => {
                OR column_name LIKE '%provider_pay%')`,
     );
     expect(rows).toEqual([]);
+  });
+});
+
+describe('I5 — a rate is the provider\'s own number', () => {
+  /*
+   * THE TEST A PUBLIC CLAIM IS BOUND TO. `model.direct-contracting` in core's claims
+   * register says "you contract and pay that person directly", and a structural claim is
+   * true by construction — so the construction has to be somewhere a build can point at.
+   * The id in this test's name is that pointer: `src/claims/registry.ts` names
+   * `I5.rates-provider-set`, and the claims gate fails the build if no test carries it.
+   *
+   * What it asserts is the absence of the machinery that would make the sentence false:
+   * a default, a computed rate, a suggestion, a cap. § 1812.5095(b)(3) and
+   * § 687.2 both turn on who sets the price.
+   */
+  it('I5.rates-provider-set: nothing defaults, computes or suggests a rate', async () => {
+    const [col] = await db.query<{ column_default: string | null }>(
+      `SELECT column_default FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'providers' AND column_name = 'rate_hourly'`);
+    expect(col, 'providers.rate_hourly is missing').toBeTruthy();
+    expect(col!.column_default, 'a default rate is a rate the system set').toBeNull();
+
+    const suggestive = await db.query<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND (column_name LIKE '%suggested%' OR column_name LIKE '%recommended_rate%'
+               OR column_name LIKE '%rate_cap%' OR column_name LIKE '%default_rate%'
+               OR column_name LIKE '%computed_rate%')`);
+    expect(
+      suggestive,
+      'a column that suggests or caps a rate is the system setting the price',
+    ).toEqual([]);
   });
 });
 
@@ -378,7 +411,7 @@ describe('I1, I2, I7, I8 — the forbidden surfaces do not exist', () => {
      WHERE table_schema = current_schema()
        AND (${FORBIDDEN_NAME_FRAGMENTS.map((f) => `table_name LIKE '%${f}%'`).join(' OR ')})`;
 
-  it('no table implies training, work direction, correction or issued equipment', async () => {
+  it('I2.no-work-direction: no table implies training, work direction, correction or issued equipment', async () => {
     const rows = await db.query<{ table_name: string }>(forbiddenTableQuery);
     expect(rows.map((r) => r.table_name),
       'these are the surfaces I1, I2, I7 and I8 forbid. A table named like one of them '

@@ -69,4 +69,8 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0047_the_complaint_contacts_are_the_timed_one.sql',
   '0048_counting_a_queue_must_not_cost_a_scan_a_screen.sql',
   '0049_a_recreated_view_keeps_nobodys_grants.sql',
+  '0050_the_clock_a_response_time_claim_needs.sql',
+  '0051_a_public_review_names_no_nurse.sql',
+  '0052_the_matcher_cannot_see_who_agreed_to_be_advertised.sql',
+  '0053_the_next_introduction_is_the_commitment.sql',
 ];

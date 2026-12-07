@@ -8,7 +8,9 @@
  * product.
  */
 import { index, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
-import { careType, paymentMethod, providerType, urgency } from './enums';
+import {
+  careType, inquiryChannel, inquiryOutcome, paymentMethod, providerType, urgency,
+} from './enums';
 import { households, referralPartners } from './households';
 import { providers } from './providers';
 
@@ -40,7 +42,27 @@ export const inquiries = pgTable('inquiries', {
   householdId: uuid('household_id').references(() => households.id),
   handledAt: timestamp('handled_at', { withTimezone: true }),
   handledBy: text('handled_by'),
-}, (t) => [index('inquiries_unhandled').on(t.receivedAt)]);
+
+  /*
+   * THE SLA CLOCK — migration 0050. Three of these are derived by the transaction that
+   * makes them true and refused to a hand-written UPDATE, because the published
+   * response-time claim is bound to `firstReferralAt` and a metric its own author can
+   * edit is not support for a promise. See the migration for why `firstContactAt` is
+   * the exception and what that costs.
+   */
+  channel: inquiryChannel('channel').notNull().default('web_form'),
+  /** The registry's first human response. Operator-observed, so a lower bound. */
+  firstContactAt: timestamp('first_contact_at', { withTimezone: true }),
+  /** Derived from the § 1812.5095(f) disclosure recorded against this family's case. */
+  disclosureAt: timestamp('disclosure_at', { withTimezone: true }),
+  /** Derived from the first referral written for this family. Never hand-entered. */
+  firstReferralAt: timestamp('first_referral_at', { withTimezone: true }),
+  outcome: inquiryOutcome('outcome'),
+  outcomeAt: timestamp('outcome_at', { withTimezone: true }),
+}, (t) => [
+  index('inquiries_unhandled').on(t.receivedAt),
+  index('inquiries_first_referral_idx').on(t.receivedAt, t.firstReferralAt),
+]);
 
 export const providerApplications = pgTable('provider_applications', {
   id: uuid('id').primaryKey().defaultRandom(),
