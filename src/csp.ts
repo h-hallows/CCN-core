@@ -34,8 +34,32 @@
  * execution, and it is written here rather than left to be inferred.
  */
 export interface CspOptions {
-  /** The per-request nonce, base64. */
-  nonce: string;
+  /**
+   * The per-request nonce, base64 — or null for a route whose HTML is a build artifact.
+   *
+   * THIS IS NOT A CONVENIENCE, AND IT WAS MEASURED BEFORE IT WAS BELIEVED. A nonce in
+   * `script-src` makes `'unsafe-inline'` inert, which is the point of it; and Next only
+   * injects the nonce into the HTML of a route it renders per request. A PRERENDERED
+   * route is served from the full-route cache, so its HTML carries no nonce while the
+   * header demands one.
+   *
+   * Built and served locally to check rather than reasoned about: the public site's
+   * homepage came back `x-nextjs-prerender: 1` with fifteen inline scripts and not one
+   * `nonce=` attribute, while `/enquire`, which is server-rendered, had the nonce on
+   * every one. With a nonce in the header that homepage would have rendered perfectly
+   * and done nothing at all — no hydration, no client component, no error on the server.
+   * A policy that silently turns off half a website is worse than the policy it
+   * replaced.
+   *
+   * So a nonce goes to the routes that are rendered per request, which in both
+   * applications is every route that reads a cookie or a row — the signed-in surfaces,
+   * the sign-in pages and the API — and the prerendered marketing pages get
+   * `'unsafe-inline'` instead. What that gives up is the inline-script defence on HTML
+   * that contains no request data at all: it is fixed at build time, so injecting into
+   * it means compromising the build, which no CSP defends against. Everything else in
+   * the policy still applies to those pages.
+   */
+  nonce: string | null;
   /**
    * Development needs `'unsafe-eval'`: React Refresh evaluates the modules it swaps.
    * Production must not have it, which is why this is a parameter and not a check of
@@ -47,13 +71,26 @@ export interface CspOptions {
 }
 
 export function contentSecurityPolicy({ nonce, dev = false }: CspOptions): string {
-  const script = [
-    `'self'`,
-    `'nonce-${nonce}'`,
-    `'strict-dynamic'`,
-    `'unsafe-inline'`,
-    ...(dev ? [`'unsafe-eval'`] : []),
-  ];
+  const script = nonce
+    ? [
+      `'self'`,
+      `'nonce-${nonce}'`,
+      /*
+       * Extends the trust to the chunks a nonced script loads, which is what keeps this
+       * from needing a list of build-hashed filenames. It also makes `'self'` inert for
+       * script loading, so a nonce and `strict-dynamic` go together or not at all —
+       * `'self'` alone with `strict-dynamic` would block every `/_next/static` chunk.
+       */
+      `'strict-dynamic'`,
+      // Inert beside a nonce in any browser that understands either. See above.
+      `'unsafe-inline'`,
+      ...(dev ? [`'unsafe-eval'`] : []),
+    ]
+    : [
+      `'self'`,
+      `'unsafe-inline'`,
+      ...(dev ? [`'unsafe-eval'`] : []),
+    ];
   const directives: [string, string[]][] = [
     // Everything not named below. Named ones follow, so this is the floor rather than
     // the whole policy.
@@ -97,4 +134,37 @@ export function cspNonce(): string {
   const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
   return btoa(String.fromCharCode(...bytes));
+}
+
+/**
+ * Which routes are rendered per request, and therefore may be nonced.
+ *
+ * Route GROUPS rather than paths, and read against the start of the pathname, because
+ * the decision belongs to the surface rather than to the page: everything under
+ * `/portal` reads a household's rows, everything under `/pro` reads a provider's, and a
+ * screen added to either next year inherits the strict policy without anybody
+ * remembering to add it here. The prerendered marketing pages are the ones left out,
+ * and `CCN-external: tests/csp.test.ts` asserts that every non-marketing route group in
+ * the application appears in this list.
+ *
+ * `/api` is here because a route handler is always per-request. It renders no HTML, so
+ * the nonce is irrelevant to it and the strict policy costs it nothing.
+ */
+export const PER_REQUEST_PREFIXES = [
+  '/portal', '/portal-file', '/pro', '/partner', '/invite', '/login', '/api',
+  '/today', '/intake', '/roster', '/applications', '/cases', '/match', '/requests',
+  '/submissions', '/partners', '/compliance', '/measure', '/register', '/rates',
+  '/advertising', '/audit',
+] as const;
+
+/**
+ * True when this pathname is served by a per-request render, so a nonce will reach the
+ * HTML. The console's own screens are in the list above as well, which is why this is
+ * one function rather than one per application: both middlewares ask the same question
+ * and a second copy of the answer is a second thing to keep in step.
+ */
+export function rendersPerRequest(pathname: string): boolean {
+  return PER_REQUEST_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
 }

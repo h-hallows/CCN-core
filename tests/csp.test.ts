@@ -23,7 +23,7 @@ function parse(policy: string): Map<string, string[]> {
 
 const NONCE = 'dGVzdC1ub25jZS0xMjM0';
 
-describe('the production policy', () => {
+describe('the production policy, on a route rendered per request', () => {
   const policy = contentSecurityPolicy({ nonce: NONCE });
   const d = parse(policy);
 
@@ -89,6 +89,41 @@ describe('the production policy', () => {
     // And the concession is not quietly extended to script: `unsafe-inline` is there
     // too, inert beside a nonce, and `unsafe-eval` is not.
     expect(d.get('script-src')).toContain(`'unsafe-inline'`);
+  });
+});
+
+describe('the policy for a prerendered route', () => {
+  /*
+   * WHY THIS SECOND SHAPE EXISTS, measured rather than reasoned. A nonce in `script-src`
+   * makes `'unsafe-inline'` inert, and Next injects the nonce only into HTML it renders
+   * per request. Served locally from a production build, the public site's homepage came
+   * back `x-nextjs-prerender: 1` with fifteen inline scripts and no `nonce=` attribute,
+   * while `/enquire` had the nonce on every one. A nonce in the header for that homepage
+   * would have left a page that renders and does nothing — no hydration, no error.
+   *
+   * So a prerendered route gets `'unsafe-inline'` and no nonce. What it gives up is the
+   * inline-script defence on HTML that holds no request data and is fixed at build time.
+   */
+  const policy = contentSecurityPolicy({ nonce: null });
+  const d = parse(policy);
+
+  it('permits inline script and names no nonce', () => {
+    expect(d.get('script-src')).toEqual([`'self'`, `'unsafe-inline'`]);
+    expect(policy).not.toContain('nonce-');
+    // `strict-dynamic` would make `'self'` inert and block every /_next/static chunk,
+    // so the two belong together or not at all.
+    expect(policy).not.toContain('strict-dynamic');
+  });
+
+  it('gives up nothing else in the policy', () => {
+    for (const [name, want] of [
+      ['form-action', [`'self'`]], ['base-uri', [`'self'`]], ['object-src', [`'none'`]],
+      ['frame-ancestors', [`'none'`]], ['connect-src', [`'self'`]],
+      ['default-src', [`'self'`]],
+    ] as [string, string[]][]) {
+      expect(d.get(name), name).toEqual(want);
+    }
+    expect(policy).not.toContain('unsafe-eval');
   });
 });
 
