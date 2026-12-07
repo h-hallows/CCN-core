@@ -91,8 +91,23 @@ describe('what it lets through, on purpose', () => {
 describe('how a writer clears a line', () => {
   it('accepts a pragma naming a registered claim', () => {
     const source = '{/* claim:screening.board-verified */}\n'
-      + '<p>We inspect every licence ourselves before anybody is referred.</p>';
+      + '<p>We look at each licence ourselves before anybody is referred.</p>';
     expect(hits(source)).toEqual([]);
+  });
+
+  it('does not let a pragma clear a PROMISE', () => {
+    /*
+     * The one thing no escape may do, and the first version of this rule did it: the
+     * pragma check returned before the scan, so a file with one pragma had its
+     * measurable promises cleared along with its prose. An interval or a warranty is
+     * what § 1812.533(b)(1) attaches to, and "I named a claim elsewhere in this file" is
+     * not an answer to it.
+     */
+    const source = '{/* claim:screening.board-verified */}\n'
+      + '<p>We call you back, usually within the hour if somebody is discharging.</p>';
+    const found = hits(source);
+    expect(found).toHaveLength(1);
+    expect(found[0]!.kind).toBe('promise');
   });
 
   it('refuses a pragma naming a claim that does not exist', () => {
@@ -104,8 +119,15 @@ describe('how a writer clears a line', () => {
     const source = '{/* claim:response.within-the-hour */}\n'
       + '<p>We aim to call back within the hour, every time.</p>';
     const found = hits(source);
-    expect(found).toHaveLength(1);
-    expect(found[0]!.why).toMatch(/no claim is registered as "response\.within-the-hour"/);
+    /*
+     * TWO findings, and that is right: the pragma names nothing, and the sentence under
+     * it is a promise that no pragma could have cleared anyway. An earlier version of
+     * this test expected one, which was the version where a pragma cleared promises too.
+     */
+    expect(found).toHaveLength(2);
+    expect(found.map((f) => f.why).join('\n'))
+      .toMatch(/no claim is registered as "response\.within-the-hour"/);
+    expect(found.filter((f) => f.kind === 'promise').length).toBeGreaterThanOrEqual(1);
   });
 
   it('accepts a page that renders a Claim component', () => {

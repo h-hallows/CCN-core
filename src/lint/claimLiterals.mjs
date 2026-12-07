@@ -212,9 +212,21 @@ export function findClaimLiteralHits(text, register) {
       });
     }
   }
-  // Any pragma in the file clears the file's prose: the writer has said which claim the
-  // page is rendering, and that is the decision this rule exists to force.
-  if (named.size > 0) return hits;
+  /*
+   * A PRAGMA CLEARS PRACTICE, NEVER A PROMISE, and the first version of this got that
+   * wrong: it returned here, before the scan, so a file with one pragma had its measurable
+   * promises cleared along with its prose. That is the one thing no escape may do — an
+   * interval or a warranty is what § 1812.533(b)(1) attaches to, and "I named a claim
+   * elsewhere in this file" is not an answer to it.
+   *
+   * The clear is FILE-WIDE for practice-tier sentences, which is coarse and deliberate.
+   * A page whose every section elaborates a registered claim — the terms page is the case
+   * — would otherwise need a pragma per paragraph, and line-proximity rules are a thing
+   * about formatting rather than about claims. The trade is stated so the next person
+   * knows it is a trade: one comment turns off the prose check for one file, and the
+   * promise check cannot be turned off at all.
+   */
+  const pragmaClearsPractice = named.size > 0;
 
   /** Everything a reader sees: quoted strings line by line, then JSX text as a whole. */
   const candidates = [];
@@ -245,6 +257,7 @@ export function findClaimLiteralHits(text, register) {
       // Already the register's own words, rendered from it or copied from it.
       if (registered.some((r) => r.includes(normalise(sentence)))) continue;
       const promise = PROMISE.test(sentence);
+      if (!promise && pragmaClearsPractice) continue;
       hits.push({
         line: number,
         kind: promise ? 'promise' : 'practice',
