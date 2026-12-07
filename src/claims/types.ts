@@ -57,11 +57,34 @@ export type ClaimBinding =
     mustSatisfy?: `${'<=' | '>=' | '<' | '>'} ${number}`;
   }
   /**
-   * The existence of records. `predicate` is SQL, appended to a count over `table`, and
-   * it carries its own recency — `verified_on > now() - interval '90 days'` is how a
-   * recorded claim goes dark when the practice behind it lapses.
+   * A count of records against a bound, which is two different claims depending on which
+   * bound is set.
+   *
+   * `minRows` — THE PRACTICE IS HAPPENING. "We publish rate ranges" needs ranges to
+   * exist, and the predicate carries its own recency, so the claim goes dark when the
+   * practice lapses rather than when somebody notices.
+   *
+   * `maxRows: 0` — THERE IS NO COUNTEREXAMPLE, which is the shape a UNIVERSAL needs and
+   * the one this register first got wrong. "Before we refer anyone, we inspect their
+   * licence" was bound to `minRows: 1` over inspected credentials, and the first run of
+   * the build gate against the live database failed it: a pre-launch roster has no
+   * inspections, because it has nobody on it. That is not a lapsed practice — the
+   * sentence is vacuously true, and "we have never referred anybody without inspecting"
+   * is exactly what an empty roster means.
+   *
+   * So a universal is bound to the absence of a counterexample: the predicate selects
+   * the rows that would make the sentence FALSE, and the bound is zero. An empty table
+   * satisfies it, and the first licence recorded without an inspection breaks it.
+   *
+   * Both may be set, which is how "we do this, and we have never failed to" is said.
    */
-  | { via: 'records'; table: string; predicate: string; minRows: number }
+  | {
+    via: 'records';
+    table: string;
+    predicate: string;
+    minRows?: number;
+    maxRows?: number;
+  }
   /**
    * An invariant test that must exist and pass.
    *

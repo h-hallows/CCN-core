@@ -62,18 +62,24 @@ export const CLAIMS = [
       via: 'records',
       table: 'credentials',
       /*
-       * The INSPECTION, not the verification source. `verification_source` is free text,
-       * so "we checked with the board" would be bound to whatever somebody typed;
-       * `inspected_at` / `inspected_by` / `inspected_expiry_noted` are the three columns
-       * migration 0004 added for § 1812.528 and the CHECK constraint behind them is what
-       * the sentence is actually describing. The claim text was written to match what
-       * the record proves rather than the other way round — "directly with the issuing
-       * board" is not in the sentence, because no column holds it.
+       * A UNIVERSAL, SO THE PREDICATE SELECTS THE COUNTEREXAMPLES. This was `minRows: 1`
+       * over inspected credentials, and the first run of the build gate against the live
+       * database failed it: the roster is empty, so there are no inspections, so the
+       * sentence "could not be supported". That was the wrong reading. "Before we refer
+       * anyone, we inspect their licence" is vacuously true of a registry that has
+       * referred nobody, and the thing that would make it false is a nurse's licence on
+       * file with no inspection recorded against it.
+       *
+       * So: the rows that contradict the sentence, and none of them may exist. § 1812.528
+       * requires the licence to be inspected and its expiry noted; migration 0004's
+       * `nurse_license_inspected` CHECK says the same thing and is NOT VALID, so the rows
+       * that predate it are exactly what this counts. The two are the same fact, which is
+       * the point — the marketing sentence and the statutory duty cannot come apart.
        */
-      predicate: `deleted_at IS NULL AND inspected_at IS NOT NULL
-                  AND inspected_expiry_noted IS NOT NULL
-                  AND inspected_at > ${RECENT}`,
-      minRows: 1,
+      predicate: `deleted_at IS NULL
+                  AND type IN ('rn_license', 'lvn_license')
+                  AND (inspected_at IS NULL OR inspected_expiry_noted IS NULL)`,
+      maxRows: 0,
     },
     surfaces: ['/', '/how-it-works', '/vetting'],
     review: 'monthly',

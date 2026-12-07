@@ -53,12 +53,32 @@ async function resolveOne(claim: Claim, r: ClaimResolvers): Promise<ClaimResult>
     if (n === null) {
       return { ...base, ok: false, why: `could not read ${b.table}` };
     }
-    if (n < b.minRows) {
+    if (b.minRows !== undefined && n < b.minRows) {
       return {
         ...base, ok: false, value: n,
         why: `${b.table} has ${n} row${n === 1 ? '' : 's'} matching \`${b.predicate}\`, `
           + `and this claim needs ${b.minRows}. The practice behind the sentence has `
           + 'lapsed, or it was never recorded.',
+      };
+    }
+    if (b.maxRows !== undefined && n > b.maxRows) {
+      /*
+       * A universal with a counterexample. The predicate selected the rows that make the
+       * sentence false, and some exist — so the message names them as such rather than
+       * talking about a count, because the person reading the build log needs to know
+       * that the claim is now untrue and not merely unsupported.
+       */
+      return {
+        ...base, ok: false, value: n,
+        why: `${n} row${n === 1 ? '' : 's'} in ${b.table} contradict this claim `
+          + `(\`${b.predicate}\`), and a universal admits none. The sentence is not `
+          + 'unsupported — it is false until those rows are put right.',
+      };
+    }
+    if (b.minRows === undefined && b.maxRows === undefined) {
+      return {
+        ...base, ok: false, value: n,
+        why: `${b.table} binding sets neither minRows nor maxRows, so it asserts nothing`,
       };
     }
     return { ...base, ok: true, value: n };

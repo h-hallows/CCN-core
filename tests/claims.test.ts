@@ -237,8 +237,48 @@ describe('the register itself', () => {
 
 describe('the gate', () => {
   it('passes when every binding resolves', async () => {
-    const report = await resolveClaims(CLAIMS, fine());
+    /*
+     * Zero records, deliberately. The register's only `records` claim is a UNIVERSAL —
+     * "before we refer anyone, we inspect their licence" — bound to the absence of a
+     * counterexample, so no rows is the state that satisfies it and five would fail it.
+     * The stub's default of five is for the `minRows` fixtures below.
+     */
+    const report = await resolveClaims(CLAIMS, fine({ countRecords: async () => 0 }));
     expect(report.failures.map((f) => `${f.id}: ${f.why}`)).toEqual([]);
+  });
+
+  it('fails a universal that has a counterexample', async () => {
+    /*
+     * The other half of the shape, and the message matters as much as the failure: a
+     * universal with a counterexample is not an unsupported claim, it is a FALSE one,
+     * and a build log that says "needs 1 row" would send somebody to look for missing
+     * data rather than at the rows that contradict the sentence.
+     */
+    const universal: Claim = {
+      ...sample,
+      id: 'test.universal',
+      binding: {
+        via: 'records', table: 'credentials',
+        predicate: "type = 'rn_license' AND inspected_at IS NULL", maxRows: 0,
+      },
+    };
+    const ok = await resolveClaims([universal], fine({ countRecords: async () => 0 }));
+    expect(ok.failures).toEqual([]);
+
+    const bad = await resolveClaims([universal], fine({ countRecords: async () => 2 }));
+    expect(bad.failures[0]!.why).toMatch(/2 rows in credentials contradict this claim/);
+    expect(bad.failures[0]!.why).toMatch(/it is false until those rows are put right/);
+  });
+
+  it('refuses a records binding that asserts nothing at all', async () => {
+    // Neither bound set is a binding that passes for any count, which is worse than no
+    // binding: it reads as checked.
+    const vacuous = {
+      ...sample, id: 'test.vacuous',
+      binding: { via: 'records' as const, table: 'credentials', predicate: 'true' },
+    };
+    const report = await resolveClaims([vacuous], fine());
+    expect(report.failures[0]!.why).toMatch(/asserts nothing/);
   });
 
   it('fails a recorded claim whose records are not there', async () => {
