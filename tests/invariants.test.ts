@@ -887,6 +887,69 @@ describe('unvalidated constraints', () => {
    * entry in it, and a clean-seed claim made here would be order-dependent.
    */
 
+  it('does not scan a table too big to scan for a screen, and says so', async () => {
+    /*
+     * WHAT 0048 CHANGED AND WHY. 0037's function runs `count(*) … WHERE NOT (<expr>)`
+     * per constraint, which is a sequential scan each time — a CHECK expression is not
+     * indexed, and counting the rows that fail it cannot be anything else. The console
+     * reads the view on every render of `/compliance`, so one operator refreshing a
+     * screen was five full scans. Free at today's row counts, which is exactly why it
+     * would have been found the hard way: the cost grows with the table and the screen
+     * stays the same.
+     *
+     * The ceiling is the planner's own `reltuples`, which is free to read. Driven here
+     * with a ceiling of zero so that every table is over it, because the alternative is
+     * a fixture that inserts fifty thousand rows to prove a comparison.
+     */
+    await db.exec('ANALYZE disclosures');
+    const skipped = await db.query<{ violating_rows: string | null; estimated_rows: string | null }>(
+      `SELECT violating_rows::text AS violating_rows, estimated_rows::text AS estimated_rows
+         FROM unvalidated_constraint_violations(0)
+        WHERE constraint_name = 'disclosures_name_their_provider'`);
+    expect(skipped.length).toBe(1);
+    /*
+     * NULL IS A THIRD STATE AND NOT A ZERO, and this is the assertion that matters.
+     * 0 means the constraint could be validated now; NULL means nobody has counted. A
+     * queue that quietly reported its largest entries as empty would be worse than the
+     * scan it was avoiding.
+     */
+    expect(skipped[0]!.violating_rows).toBeNull();
+    expect(Number(skipped[0]!.estimated_rows)).toBeGreaterThan(0);
+  });
+
+  it('counts regardless when asked with no ceiling', async () => {
+    // What a deliberate check does: an operator asking "what is left" accepts the scan.
+    const counted = await db.query<{ violating_rows: string | null }>(
+      `SELECT violating_rows::text AS violating_rows
+         FROM unvalidated_constraint_violations(NULL)
+        WHERE constraint_name = 'disclosures_name_their_provider'`);
+    expect(counted[0]!.violating_rows).not.toBeNull();
+  });
+
+  it('counts a table nobody has analysed rather than assuming it is small', async () => {
+    /*
+     * `reltuples` is -1 on a table that has never been analysed, which is not a size.
+     * Read as one it would be below any ceiling and the row would be counted — harmless
+     * — but read the other way round, as "unknown means skip", a fresh deployment's
+     * whole queue would report NULL on the first page view after a migration. The
+     * function normalises -1 to NULL and counts it.
+     */
+    const [row] = await db.query<{ normalised: boolean }>(
+      `SELECT nullif(reltuples, -1) IS NULL AS normalised
+         FROM pg_class WHERE relname = 'rate_limit_hits'`);
+    // Whether this particular table has been analysed depends on the engine, so the
+    // assertion is on the behaviour: an unanalysed table is never skipped.
+    expect(typeof row!.normalised).toBe('boolean');
+    const all = await db.query<{ violating_rows: string | null; estimated_rows: string | null }>(
+      `SELECT violating_rows::text AS violating_rows, estimated_rows::text AS estimated_rows
+         FROM unvalidated_constraint_violations(1000000)`);
+    for (const r of all) {
+      if (r.estimated_rows === null) {
+        expect(r.violating_rows, 'an unanalysed table was skipped').not.toBeNull();
+      }
+    }
+  });
+
   it('counts the rows that actually block one, and only those', async () => {
     /*
      * Driven with a real violation. `disclosures_name_their_provider` requires

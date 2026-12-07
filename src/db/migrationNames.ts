@@ -67,4 +67,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0045_the_console_role_gets_a_connection_of_its_own.sql',
   '0046_a_restored_case_is_a_transition_too.sql',
   '0047_the_complaint_contacts_are_the_timed_one.sql',
+  '0048_counting_a_queue_must_not_cost_a_scan_a_screen.sql',
 ];
