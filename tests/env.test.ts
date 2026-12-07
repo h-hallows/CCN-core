@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ConfigError, describeConnection, resolveDatabaseConfig, resolveMigrationConfig,
+  signInOrigin,
 } from '../src/env';
 
 const REMOTE = 'postgres://u:secret@db.example.com:5432/ccn?sslmode=require';
@@ -142,5 +143,70 @@ describe('describeConnection', () => {
 
   it('does not throw on a malformed connection string', () => {
     expect(describeConnection('not a url')).toBe('an unparseable connection string');
+  });
+});
+
+/**
+ * A sign-in link's origin comes from the deployment, never from the request.
+ *
+ * The defect this is about: both applications built the link from the `Host` header, so
+ * one request with that header changed made this software mint a real single-use token
+ * and email the rightful owner a link to somebody else's server. `signInOrigin` takes no
+ * request, which is the fix — there is no parameter to get wrong — and these are the
+ * rules that keep it that way.
+ */
+describe('the origin a sign-in link points at', () => {
+  it('cannot be told what it is, because it takes no request', () => {
+    /*
+     * The strongest assertion in this block and the one that is not about a value: the
+     * function's arity. A later "improvement" that accepts a host so the dev experience
+     * is nicer reintroduces exactly the defect, and it fails here before it is written
+     * into a page.
+     */
+    expect(signInOrigin.length).toBe(2);
+  });
+
+  it('prefers the variable each application already had', () => {
+    expect(signInOrigin({ CONSOLE_URL: 'https://console.example.com' }, 'console'))
+      .toBe('https://console.example.com');
+    expect(signInOrigin({ PORTAL_URL: 'https://care.example.com' }, 'portal'))
+      .toBe('https://care.example.com');
+  });
+
+  it('falls back to the platform URL, which the request cannot set', () => {
+    expect(signInOrigin(
+      { VERCEL_PROJECT_PRODUCTION_URL: 'ccn.vercel.app', NODE_ENV: 'production' },
+      'console',
+    )).toBe('https://ccn.vercel.app');
+  });
+
+  it('strips a trailing slash, and refuses a value with no scheme', () => {
+    expect(signInOrigin({ CONSOLE_URL: 'https://c.example.com/' }, 'console'))
+      .toBe('https://c.example.com');
+    // `CONSOLE_URL=console.example.com` yields a relative path in an email: unclickable.
+    expect(() => signInOrigin({ CONSOLE_URL: 'console.example.com' }, 'console'))
+      .toThrow(/must include the scheme/);
+    expect(() => signInOrigin({ PORTAL_URL: 'ftp://care.example.com' }, 'portal'))
+      .toThrow(/http or https/);
+  });
+
+  it('refuses on a deployment with nothing set, and says nothing was sent', () => {
+    expect(() => signInOrigin({ NODE_ENV: 'production' }, 'console'))
+      .toThrow(/CONSOLE_URL/);
+    expect(() => signInOrigin({ NODE_ENV: 'production' }, 'console'))
+      .toThrow(/no token was issued/);
+    expect(() => signInOrigin({ NODE_ENV: 'production' }, 'portal'))
+      .toThrow(/PORTAL_URL and NEXT_PUBLIC_SITE_URL/);
+  });
+
+  it('keeps the local default, because a dev link has nowhere else to point', () => {
+    expect(signInOrigin({}, 'console')).toBe('http://localhost:3000');
+    expect(signInOrigin({}, 'portal')).toBe('http://localhost:3003');
+  });
+
+  it('treats a blank variable as unset, not as a value', () => {
+    // A Vercel field saved empty, or a `CONSOLE_URL=` line. `??` would pass it through.
+    expect(signInOrigin({ CONSOLE_URL: '   ', VERCEL_PROJECT_PRODUCTION_URL: 'x.app' }, 'console'))
+      .toBe('https://x.app');
   });
 });

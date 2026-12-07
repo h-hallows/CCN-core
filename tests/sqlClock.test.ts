@@ -118,6 +118,35 @@ describe('this package asks California, everywhere', () => {
     expect(found, clockReport(found)).toEqual([]);
   });
 
+  it('has no server-clock date in the test fixtures either', () => {
+    /*
+     * THE SWEEP THAT WAS NOT THERE, and the omission mattered more than it looks.
+     *
+     * `src` and `migrations` were checked and `tests` was not, so around fifty fixtures
+     * across the three repositories asked the server what day it was. A fixture is where
+     * this defect does its real damage: it decides what the row under test SAYS, so a
+     * suite that passes all afternoon starts failing at 16:00 Pacific — when UTC rolls
+     * over and `current_date` becomes tomorrow — and passes again the next morning. The
+     * failure is in a test, so it reads as a flaky test rather than as the rule this
+     * file exists to enforce being broken in the one place nobody swept.
+     *
+     * Worse: `src/testing/sqlClock.ts` is the module that defines the rule, and it ships
+     * in `src/testing/`, which is the directory the fixtures import from. The rule was
+     * applied to the library and not to the fixtures that exercise the library.
+     *
+     * THE ONE EXEMPTION, AND IT IS THIS FILE. The assertions above quote every wrong
+     * spelling on purpose; a sweep that read its own examples as violations would make
+     * the file unable to describe what it refuses. The exemption is by name, so a second
+     * file cannot acquire it by accident.
+     */
+    const paths = files(join(ROOT, 'tests'), /\.(ts|tsx|mjs)$/)
+      .filter((p) => !p.endsWith('sqlClock.test.ts'));
+    expect(paths.length, 'the sweep found no files, so it would pass vacuously')
+      .toBeGreaterThan(20);
+    const found = clockViolations(read(paths));
+    expect(found, clockReport(found)).toEqual([]);
+  });
+
   it('has no server-clock date in the migrations', () => {
     /*
      * Where most of the SQL in this system lives: triggers, constraint functions and

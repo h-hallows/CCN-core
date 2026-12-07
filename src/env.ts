@@ -140,3 +140,114 @@ export function describeConnection(url: string): string {
     return 'an unparseable connection string';
   }
 }
+
+/**
+ * The origin a SIGN-IN LINK points at, and it is never the one the request asked for.
+ *
+ * WHAT WAS WRONG, IN BOTH APPLICATIONS. `app/login/page.tsx` built the link from the
+ * `Host` header:
+ *
+ *   const host = h.get('host') ?? 'localhost:3000';
+ *   const proto = h.get('x-forwarded-proto') ?? 'http';
+ *
+ * `Host` is supplied by whoever makes the request. So a request to either deployment
+ * carrying `Host: attacker.example` for an operator's or a household's address causes
+ * this software to mint a REAL single-use token, write it to `auth_tokens` or
+ * `portal_invites`, and email the rightful owner a link to the attacker's server. The
+ * recipient sees their own address in the From and a link that works; clicking it hands
+ * the token over, and the attacker spends it within the fifteen minutes. Nothing in the
+ * audit log distinguishes that from an ordinary sign-in, because as far as the database
+ * is concerned it was one.
+ *
+ * It needs no XSS, no interception and no guessing: one HTTP request with one header
+ * changed. Both repositories already held `CONSOLE_URL` and `PORTAL_URL` for exactly
+ * this, used by four operator scripts, and the pages that mint tokens were the two
+ * places that did not read them.
+ *
+ * WHY THIS TAKES NO REQUEST ARGUMENT. The safe implementation is not "validate the
+ * header against an allow-list" — that is the same code with a filter somebody can get
+ * subtly wrong, and `x-forwarded-host`, `x-forwarded-proto` and a bare `Host` are three
+ * surfaces rather than one. A deployment knows its own address without being told, so
+ * this function cannot be handed one. There is no parameter to get wrong.
+ *
+ * WHY IT REFUSES ON A DEPLOYMENT rather than falling back to localhost. The same
+ * argument `portalOrigin()` in the console makes: a link to `http://localhost:3000` sent
+ * to an operator is not a broken feature, it is a token issued and a compliance record
+ * written on a day nobody could have signed in. Refusing names the missing variable;
+ * the fallback leaves somebody comparing timestamps months later.
+ */
+export interface OriginEnvLike {
+  NODE_ENV?: string | undefined;
+  CONSOLE_URL?: string | undefined;
+  PORTAL_URL?: string | undefined;
+  NEXT_PUBLIC_SITE_URL?: string | undefined;
+  /*
+   * Set by Vercel from the project, not from the request, so it is as trustworthy as
+   * anything in the environment. Reading it means a correctly deployed application mints
+   * working links with nothing set by hand, which is what keeps the refusal above from
+   * being the common case.
+   */
+  VERCEL_PROJECT_PRODUCTION_URL?: string | undefined;
+}
+
+/** Which application's front door the link is for. */
+export type SignInApp = 'console' | 'portal';
+
+const ORIGIN_KEYS: Record<SignInApp, readonly (keyof OriginEnvLike)[]> = {
+  console: ['CONSOLE_URL'],
+  portal: ['PORTAL_URL', 'NEXT_PUBLIC_SITE_URL'],
+};
+
+const LOCAL_ORIGIN: Record<SignInApp, string> = {
+  console: 'http://localhost:3000',
+  portal: 'http://localhost:3003',
+};
+
+export function signInOrigin(env: OriginEnvLike, app: SignInApp): string {
+  const named = ORIGIN_KEYS[app];
+  const configured = firstSet(env as EnvLike, named as readonly (keyof EnvLike)[]);
+  if (configured) return normaliseOrigin(configured, named[0]!);
+
+  const fromPlatform = env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+  if (fromPlatform) {
+    return normaliseOrigin(
+      /^https?:\/\//.test(fromPlatform) ? fromPlatform : `https://${fromPlatform}`,
+      'VERCEL_PROJECT_PRODUCTION_URL',
+    );
+  }
+
+  if (env.NODE_ENV === 'production') {
+    throw new ConfigError(
+      `No sign-in link can be issued: ${named.join(' and ')} ${named.length > 1 ? 'are' : 'is'} `
+      + 'unset, and a link must never be built from the Host header of the request that '
+      + `asked for it. Set ${named[0]} to this deployment's own origin, including the `
+      + 'scheme. Nothing was sent and no token was issued.',
+    );
+  }
+  return LOCAL_ORIGIN[app];
+}
+
+/**
+ * A scheme, a host, and nothing trailing.
+ *
+ * `CONSOLE_URL=console.example.com` is the ordinary way this is mis-set, and it produces
+ * `console.example.com/invite/…` — a RELATIVE path in an email, which resolves against
+ * nothing and is unclickable. A mis-set variable should say so where it is set, not
+ * arrive as a link that does not work.
+ */
+function normaliseOrigin(value: string, name: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  let parsed: URL;
+  try { parsed = new URL(trimmed); } catch {
+    throw new ConfigError(
+      `${name} is not a URL: it must include the scheme, as in https://example.com. `
+      + 'Nothing was sent and no token was issued.',
+    );
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new ConfigError(
+      `${name} must be an http or https origin. Nothing was sent and no token was issued.`,
+    );
+  }
+  return trimmed;
+}

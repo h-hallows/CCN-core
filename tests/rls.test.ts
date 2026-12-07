@@ -143,7 +143,7 @@ describe('§ 10 — a household request is not a referral', () => {
         // missing it would be refused by the trigger and this test would read a
         // derivation failure as an RLS denial.
         `INSERT INTO disclosures (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on, for_provider_id)
-         VALUES ($1, $2, 'me', 'me', 'phone', current_date, $3)`,
+         VALUES ($1, $2, 'me', 'me', 'phone', (now() AT TIME ZONE 'America/Los_Angeles')::date, $3)`,
         [caseId, timelineId, providerId],
       )));
   });
@@ -333,7 +333,7 @@ describe('§ 10 — a provider uploads, the operator verifies', () => {
     await expectDenied(() => asClaims(db, provider(), (tx) =>
       tx.query(
         `INSERT INTO credentials (provider_id, type, verified_on, verified_by, verification_source)
-         VALUES ($1, 'immunization', current_date, 'provider', 'uploaded document')`,
+         VALUES ($1, 'immunization', (now() AT TIME ZONE 'America/Los_Angeles')::date, 'provider', 'uploaded document')`,
         [providerId])));
   });
 
@@ -354,7 +354,7 @@ describe('§ 10 — a provider uploads, the operator verifies', () => {
       [providerId]);
 
     await asClaims(db, provider(), (tx) =>
-      tx.query(`UPDATE credentials SET expires_on = current_date + 3650 WHERE provider_id = $1`,
+      tx.query(`UPDATE credentials SET expires_on = (now() AT TIME ZONE 'America/Los_Angeles')::date + 3650 WHERE provider_id = $1`,
         [providerId]));
 
     const after = await db.query<{ id: string; expires_on: string | null }>(
@@ -464,7 +464,7 @@ describe('W7 — what the client portal may read', () => {
   beforeAll(async () => {
     gapId = (await one<{ id: string }>(
       `INSERT INTO coverage_gaps (case_id, on_date, block, note)
-       VALUES ($1, current_date + 3, 'AM', 'arranging cover') RETURNING id`,
+       VALUES ($1, (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, 'AM', 'arranging cover') RETURNING id`,
       [caseId])).id;
 
     // A referral on this household's case, and one on somebody else's.
@@ -511,7 +511,7 @@ describe('W7 — what the client portal may read', () => {
   it('a household still cannot create or resolve a gap itself', async () => {
     await expectDenied(() => asClaims(db, household(), (tx) =>
       tx.query(
-        `INSERT INTO coverage_gaps (case_id, on_date, block) VALUES ($1, current_date, 'PM')`,
+        `INSERT INTO coverage_gaps (case_id, on_date, block) VALUES ($1, (now() AT TIME ZONE 'America/Los_Angeles')::date, 'PM')`,
         [caseId])));
     await asClaims(db, household(), async (tx) => {
       // An UPDATE with no policy matches no rows rather than raising.
@@ -699,8 +699,8 @@ describe('W8 — a provider cannot verify themselves', () => {
     await expectDenied(() => asClaims(db, self(), (tx) => tx.query(
       `INSERT INTO credentials
          (provider_id, type, verified_on, verified_by, verification_source, expires_on)
-       VALUES ($1, 'live_scan', current_date, 'me', 'I checked it myself',
-               current_date + 365)`,
+       VALUES ($1, 'live_scan', (now() AT TIME ZONE 'America/Los_Angeles')::date, 'me', 'I checked it myself',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date + 365)`,
       [selfId])));
   });
 
@@ -713,7 +713,7 @@ describe('W8 — a provider cannot verify themselves', () => {
   it('cannot amend an expiry on a credential it already has', async () => {
     await asClaims(db, self(), async (tx) => {
       const rows = await tx.query(
-        `UPDATE credentials SET expires_on = current_date + 3650
+        `UPDATE credentials SET expires_on = (now() AT TIME ZONE 'America/Los_Angeles')::date + 3650
           WHERE provider_id = $1 RETURNING id`, [selfId]);
       expect(rows).toEqual([]);
     });

@@ -338,6 +338,25 @@ asserts nothing, so a missed wrapper is a blank screen rather than an open door.
 load-bearing on PGlite, where triggers that read `is_operator()` are exercised, so they
 stay until that is untangled deliberately rather than as a side effect of this.
 
+**The same measurement settles where a statement timeout belongs**, which is the reason
+to keep this table rather than merely the conclusion drawn from it. `pg` will put
+`statement_timeout`, `lock_timeout` and `idle_in_transaction_session_timeout` in the
+startup packet too (`pg/lib/client.js:558`), beside `options`, and the pooler treats them
+the same way. Measured 6 December 2026 on the 5432 session string, asking for 12345 ms:
+
+| asked for | arrived |
+|---|---|
+| `statement_timeout: 12345` (startup) | `2min` — Supabase's own default |
+| `lock_timeout=7777` (through `options`) | `0` |
+| `SET LOCAL statement_timeout = '4321ms'` | `4321ms` |
+
+So a timeout stated in the pool configuration is a comment, and `withRole` sets it with
+`set_config('statement_timeout', …, true)` inside the transaction, where it lands. Every
+console statement goes through `withRole`, which is what makes that sufficient rather
+than merely true. `tests/poolLimits.test.ts` asserts it behaviourally — the callback
+reads `pg_settings` and sees the ceiling — because an assertion that the right option was
+passed to a constructor would be an assertion about a value the server never saw.
+
 **The backstop is in, 6 December 2026.** `DATABASE_URL` names `ccn_console`, so the
 connection the applications open is the constrained one and a call site that forgets
 `consoleDb()` is refused by the GRANTs instead of silently running as the owner. Migration

@@ -88,6 +88,29 @@ export async function withRole<T>(
       `SELECT set_config('request.jwt.claims', $1, true)`,
       [claims ? JSON.stringify(claims) : ''],
     );
+    /*
+     * A CEILING ON THE STATEMENT, SET WHERE IT PROVABLY LANDS.
+     *
+     * `pg` can ask for `statement_timeout` in the startup packet, and on the deployed
+     * database it does not arrive: Supavisor drops it along with `options`. Measured on
+     * 6 December 2026 — asking for 12345 ms, the session reported Supabase's own 2min,
+     * and `lock_timeout` sent through `options` came back 0. `SET LOCAL` inside a
+     * transaction came back as asked. So this is the one place a timeout can be stated
+     * and relied on, and every console statement goes through here.
+     *
+     * Two minutes is the default it replaces, and two minutes of a held connection is
+     * the pool-saturation failure described in client.ts arriving by the back door: one
+     * runaway page view parks sixteen connections for that long. The ceiling is on the
+     * STATEMENT rather than on the transaction so that a slow screen fails naming the
+     * query, which is the thing that would need fixing.
+     *
+     * `set_config(..., true)` rather than `SET LOCAL` because the value is a parameter.
+     * Same scope: transaction-local either way, reverted on COMMIT or ROLLBACK.
+     */
+    await tx.query(
+      `SELECT set_config('statement_timeout', $1, true)`,
+      [statementTimeout(process.env)],
+    );
     return fn(tx);
   });
 }
@@ -100,4 +123,18 @@ export async function withRole<T>(
  */
 export function operatorClaims(): Claims {
   return { ccn_role: 'operator' };
+}
+
+/**
+ * The per-statement ceiling, in milliseconds, as a string Postgres accepts.
+ *
+ * Overridable because the right number is a property of the deployment rather than of
+ * this library: 20 seconds is far longer than any screen in either application takes
+ * today, and a report that runs for a minute is a report that should say so rather than
+ * one this file should quietly permit.
+ */
+export function statementTimeout(env: NodeJS.ProcessEnv): string {
+  const raw = env.DATABASE_STATEMENT_TIMEOUT_MS?.trim();
+  const n = raw ? Number(raw) : NaN;
+  return `${Number.isFinite(n) && n > 0 ? Math.floor(n) : 20_000}`;
 }

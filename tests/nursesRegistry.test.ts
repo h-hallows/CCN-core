@@ -82,7 +82,7 @@ describe('§ 1812.528 — the licence is inspected, not just looked up', () => {
     await expectRejection(
       () => db.query(
         `INSERT INTO credentials (provider_id, type, verified_on, verified_by, verification_source)
-         VALUES ($1, 'rn_license', current_date, 'operator', 'BRN license verification')`,
+         VALUES ($1, 'rn_license', (now() AT TIME ZONE 'America/Los_Angeles')::date, 'operator', 'BRN license verification')`,
         [other.id]),
       /nurse_license_inspected|check constraint/i);
   });
@@ -97,8 +97,8 @@ describe('§ 1812.528 — the licence is inspected, not just looked up', () => {
       `INSERT INTO credentials
          (provider_id, type, verified_on, verified_by, verification_source,
           inspected_at, inspected_by, inspected_expiry_noted)
-       VALUES ($1, 'rn_license', current_date, 'operator', 'BRN license verification',
-               current_date, 'operator', current_date + 400)
+       VALUES ($1, 'rn_license', (now() AT TIME ZONE 'America/Los_Angeles')::date, 'operator', 'BRN license verification',
+               (now() AT TIME ZONE 'America/Los_Angeles')::date, 'operator', (now() AT TIME ZONE 'America/Los_Angeles')::date + 400)
        RETURNING id`, [other.id]);
     expect(rows).toHaveLength(1);
   });
@@ -106,7 +106,7 @@ describe('§ 1812.528 — the licence is inspected, not just looked up', () => {
   it('leaves non-nurse credentials alone — the chapter does not reach them', async () => {
     const rows = await db.query(
       `INSERT INTO credentials (provider_id, type, verified_on, verified_by, verification_source)
-       VALUES ($1, 'immunization', current_date, 'operator', 'clinic record') RETURNING id`,
+       VALUES ($1, 'immunization', (now() AT TIME ZONE 'America/Los_Angeles')::date, 'operator', 'clinic record') RETURNING id`,
       [providerId]);
     expect(rows).toHaveLength(1);
   });
@@ -200,7 +200,7 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
       `INSERT INTO disclosures
          (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
           for_provider_id)
-       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3)
        RETURNING id, nurse_disclosure_required`,
       [c.id, tl.id, rn.id]);
     // The derivation, asserted rather than assumed. Nothing passed the flag.
@@ -229,7 +229,7 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
       `INSERT INTO disclosures
          (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
           for_provider_id)
-       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3)
        RETURNING nurse_disclosure_required`,
       [c.id, tl.id, comp.id]);
     expect(d.nurse_disclosure_required).toBe(false);
@@ -258,7 +258,7 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
       `INSERT INTO disclosures
          (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
           for_provider_id, nurse_disclosure_required)
-       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3, false)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3, false)
        RETURNING nurse_disclosure_required`,
       [c.id, tl.id, rn.id]);
     expect(d.nurse_disclosure_required).toBe(true);
@@ -282,7 +282,7 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
       () => db.query(
         `INSERT INTO disclosures
            (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on)
-         VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3)`,
+         VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', (now() AT TIME ZONE 'America/Los_Angeles')::date + 3)`,
         [c.id, tl.id]),
       /must name the provider/i);
   });
@@ -363,10 +363,10 @@ describe('§ 1812.533(b)(4) — the disclosure that must precede care', () => {
     const d = await one<{ id: string }>(
       `SELECT id FROM disclosures WHERE nurse_disclosure_sent_on IS NULL LIMIT 1`);
     await db.query(
-      `UPDATE disclosures SET nurse_disclosure_sent_on = current_date WHERE id = $1`, [d.id]);
+      `UPDATE disclosures SET nurse_disclosure_sent_on = (now() AT TIME ZONE 'America/Los_Angeles')::date WHERE id = $1`, [d.id]);
     await expectRejection(
       () => db.query(
-        `UPDATE disclosures SET nurse_disclosure_sent_on = current_date - 5 WHERE id = $1`, [d.id]),
+        `UPDATE disclosures SET nurse_disclosure_sent_on = (now() AT TIME ZONE 'America/Los_Angeles')::date - 5 WHERE id = $1`, [d.id]),
       /already been recorded/i);
   });
 

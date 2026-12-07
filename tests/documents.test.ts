@@ -537,7 +537,7 @@ describe('a disclosure and the statement it sent', () => {
 
     await db.query(
       `UPDATE disclosures
-          SET written_sent_on = current_date, written_method = 'post',
+          SET written_sent_on = (now() AT TIME ZONE 'America/Los_Angeles')::date, written_method = 'post',
               written_statement_document_id = $2
         WHERE id = $1`,
       [disclosure.id, sent]);
@@ -591,9 +591,9 @@ describe('a disclosure and the statement it sent', () => {
 
     await db.query(
       `UPDATE disclosures
-          SET nurse_disclosure_sent_on = current_date,
+          SET nurse_disclosure_sent_on = (now() AT TIME ZONE 'America/Los_Angeles')::date,
               nurse_disclosure_method = 'in person',
-              complaint_contacts_sent_on = current_date
+              complaint_contacts_sent_on = (now() AT TIME ZONE 'America/Los_Angeles')::date
         WHERE id = $1`, [disclosure.id]);
 
     const row = await one<{ nurse_disclosure_method: string }>(

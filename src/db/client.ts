@@ -100,9 +100,9 @@ async function connect(): Promise<DbHandle> {
   return open(resolveDatabaseConfig(process.env));
 }
 
-function open(config: DatabaseConfig): Promise<DbHandle> {
+function open(config: DatabaseConfig, purpose: 'app' | 'migration' = 'app'): Promise<DbHandle> {
   return config.driver === 'postgres'
-    ? connectPostgres(config.url)
+    ? connectPostgres(config.url, purpose)
     : connectPglite(process.env.PGLITE_DIR ?? './.pglite');
 }
 
@@ -112,7 +112,7 @@ function open(config: DatabaseConfig): Promise<DbHandle> {
  * statements, so this never shares the application's pool.
  */
 export function openMigrationDb(): Promise<DbHandle> {
-  return open(resolveMigrationConfig(process.env));
+  return open(resolveMigrationConfig(process.env), 'migration');
 }
 
 /**
@@ -144,16 +144,83 @@ export function sslFor(connectionString: string): { rejectUnauthorized: true } |
   return local ? undefined : { rejectUnauthorized: true };
 }
 
-async function connectPostgres(connectionString: string): Promise<DbHandle> {
+/**
+ * How many connections an application instance may hold, and how long it may wait.
+ *
+ * WHY max WENT UP. It was 8, and one console page view opens up to sixteen concurrent
+ * transactions: every screen loads its panels with `Promise.all`, each panel's query
+ * goes through `withRole`, and `withRole` takes a connection out of the pool for the
+ * length of a transaction. So the ninth panel waited for the first to finish — and with
+ * `connectionTimeoutMillis` unset, `pg` waits FOREVER. Saturation therefore presented
+ * as the page never finishing, with no error, no log line and nothing in the audit
+ * trail, which is the hardest possible shape to diagnose from a user's report.
+ *
+ * WHY THE TIMEOUTS ARE NOT NEGOTIABLE, even generous ones. A bounded wait that fails is
+ * a bug report; an unbounded one is a mystery. 10 seconds is longer than any page here
+ * takes and short enough that a human is still watching when it fails.
+ *
+ * `query_timeout` IS THE ONLY SERVER-INDEPENDENT ONE, and that was measured rather than
+ * assumed — see the note on `options` below. It is a client-side timer in `pg`
+ * (`lib/client.js`, the `readTimeout`), so it bounds a statement no matter what the
+ * connection path does with startup parameters.
+ *
+ * Overridable by environment because the right numbers differ between a laptop, a
+ * serverless function and a long-running migration, and the wrong way to discover that
+ * is to edit this file on the day it bites.
+ */
+export function poolLimits(env: NodeJS.ProcessEnv, purpose: 'app' | 'migration') {
+  const num = (name: string, fallback: number) => {
+    const raw = env[name]?.trim();
+    const n = raw ? Number(raw) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  if (purpose === 'migration') {
+    /*
+     * Migrations and seeds get one connection and no statement ceiling. A backfill over
+     * a populated table is legitimately slow, and a migration killed halfway is the one
+     * failure this codebase can least afford — core 0025 renamed a column that a script
+     * then named for weeks, and a half-applied migration is that with the schema as the
+     * casualty. `openMigrationDb` is a fresh handle, so this never touches the app pool.
+     */
+    return { max: 1, connectionTimeoutMillis: num('DATABASE_CONNECT_TIMEOUT_MS', 30_000) };
+  }
+  return {
+    max: num('DATABASE_POOL_MAX', 16),
+    connectionTimeoutMillis: num('DATABASE_CONNECT_TIMEOUT_MS', 10_000),
+    // A serverless instance that has gone quiet should not hold a pooler slot.
+    idleTimeoutMillis: num('DATABASE_IDLE_TIMEOUT_MS', 10_000),
+    query_timeout: num('DATABASE_QUERY_TIMEOUT_MS', 20_000),
+  };
+}
+
+async function connectPostgres(
+  connectionString: string,
+  purpose: 'app' | 'migration' = 'app',
+): Promise<DbHandle> {
   const { Pool } = await import('pg');
   const pool = new Pool({
     connectionString,
     ssl: sslFor(connectionString),
-    max: 8,
-    // The RLS policies in migration 0001 check app.operator_id. Setting it as a startup
-    // parameter means the connection is never usable without it. Doing the same from a
-    // `connect` event handler races the first real query on that connection, because the
-    // handler cannot be awaited.
+    ...poolLimits(process.env, purpose),
+    /*
+     * The RLS policies in migration 0001 check app.operator_id. Setting it as a startup
+     * parameter means the connection is never usable without it. Doing the same from a
+     * `connect` event handler races the first real query on that connection, because the
+     * handler cannot be awaited.
+     *
+     * AND IT DOES NOT ARRIVE ON THE DEPLOYED DATABASE. Supavisor — Supabase's pooler,
+     * which is what both deployments connect through on either port — drops the libpq
+     * `options` startup parameter. Measured on 6 December 2026 on both 5432 and 6543,
+     * with and without it: `request.jwt.claims` was NULL every time, while
+     * `pg/lib/connection-parameters.js` demonstrably puts `options` in the startup
+     * packet. A startup-packet `statement_timeout` is dropped the same way: asking for
+     * 12345 ms, the session reported Supabase's own 2min. `SET LOCAL statement_timeout`
+     * inside a transaction DOES apply, which is why `withRole` sets it there.
+     *
+     * It is kept because it is correct and free on any direct Postgres, and because the
+     * line is now the record of what the pooler does with it. INVARIANTS.md I16 § 4
+     * carries the measurement.
+     */
     options: `-c app.operator_id=${OPERATOR_ID} -c request.jwt.claims=${JSON.stringify(OPERATOR_CLAIMS)}`,
   });
   return {

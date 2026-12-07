@@ -76,7 +76,7 @@ describe('I3 — no referral without a disclosure', () => {
       `INSERT INTO disclosures
          (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on,
           for_provider_id)
-       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', current_date + 3, $3)
+       VALUES ($1, $2, 'Fixture DM', 'operator', 'phone', (now() AT TIME ZONE 'America/Los_Angeles')::date + 3, $3)
        RETURNING id`,
       [c!.id, tl!.id, providerId],
     );
@@ -216,7 +216,7 @@ describe('append-only compliance record', () => {
     );
     expect(row).toBeDefined();
     await db.query(
-      `UPDATE disclosures SET written_sent_on = current_date, written_method = 'post'
+      `UPDATE disclosures SET written_sent_on = (now() AT TIME ZONE 'America/Los_Angeles')::date, written_method = 'post'
         WHERE id = $1`,
       [row!.id],
     );
@@ -265,7 +265,7 @@ describe('append-only compliance record', () => {
     await expectRejection(
       () => db.query(
         `INSERT INTO disclosures (case_id, timeline_id, disclosed_to, disclosed_by, method, written_due_on, for_provider_id)
-         VALUES ($1,$2,'x','y','automated_voicemail',current_date,$3)`,
+         VALUES ($1,$2,'x','y','automated_voicemail',(now() AT TIME ZONE 'America/Los_Angeles')::date,$3)`,
         [caseId, tl!.id, prov!.id],
       ),
       /disclosures_method_live|check constraint/i,
