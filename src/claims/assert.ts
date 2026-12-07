@@ -179,12 +179,24 @@ export async function resolveClaims(
   };
 }
 
-/** One claim's line in a report, with the provisions it is exposed under. */
+/**
+ * One claim's line in a report, with the provisions it is exposed under.
+ *
+ * A WITHHELD CLAIM SAYS `held`, NOT `FAIL`. The first run of the build gate printed
+ * `FAIL response.first-referral-24h` on a build that passed — because that claim is
+ * registered and deliberately not rendering until its measurement supports it. A log
+ * line saying FAIL on a successful build is how people learn to read past the word, and
+ * then the real one goes unnoticed.
+ */
 export function describeResult(claim: Claim, result: ClaimResult): string {
-  const head = `${result.ok ? 'ok  ' : 'FAIL'} ${claim.id}`;
+  const label = result.ok ? 'ok  ' : (result.withheld ? 'held' : 'FAIL');
+  const head = `${label} ${claim.id}`;
   const exposure = claim.exposure.join(', ');
   if (result.ok) return `${head}${result.value === undefined ? '' : ` = ${result.value}`}`;
-  return `${head}\n      ${exposure}\n      "${claim.text}"\n      ${result.why}`;
+  const why = result.withheld
+    ? `${result.why}\n      Withheld until: ${claim.withheldUntil}`
+    : result.why;
+  return `${head}\n      ${exposure}\n      "${claim.text}"\n      ${why}`;
 }
 
 /**

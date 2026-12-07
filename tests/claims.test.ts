@@ -22,8 +22,8 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  assertClaims, CLAIMS, claim, claimsOn, INVARIANT_TEST_IDS, resolveClaims,
-  withheldClaims, type Claim, type ClaimResolvers,
+  assertClaims, CLAIMS, claim, claimsOn, describeResult, INVARIANT_TEST_IDS,
+  resolveClaims, withheldClaims, type Claim, type ClaimResolvers,
 } from '../src/claims';
 import {
   FORBIDDEN_COPY, findIdentifierHits, NEVER_ALLOWED,
@@ -387,6 +387,23 @@ describe('the gate', () => {
     expect(err.message).toContain('test.two');
     expect(err.message).toContain('Civ. Code § 1812.528');
     expect(err.message).toContain(sample.text);
+  });
+
+  it('reports a withheld claim as held rather than as a failure', async () => {
+    /*
+     * The first run of the build gate printed `FAIL response.first-referral-24h` on a
+     * build that passed, because that claim is registered and deliberately not rendering
+     * until its measurement supports it. A log line saying FAIL on a successful build is
+     * how people learn to read past the word.
+     */
+    const withheld: Claim = {
+      ...sample, id: 'test.held', withheldUntil: 'the measurement supports it',
+    };
+    const report = await resolveClaims([withheld], fine({ countRecords: async () => 0 }));
+    const line = describeResult(withheld, report.results[0]!);
+    expect(line.startsWith('held')).toBe(true);
+    expect(line).not.toMatch(/FAIL/);
+    expect(line).toContain('Withheld until: the measurement supports it');
   });
 
   it('turns a thrown resolver into a failure rather than a crash', async () => {
