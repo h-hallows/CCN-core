@@ -258,6 +258,13 @@ export const IDENTIFIER_GATE_FILES = [
   'src/lint/run.mjs',
   'tests/invariants.test.ts',
   'tests/rls.test.ts',
+  /*
+   * R21's own tests, which assert that the live WordPress site's four worst claims are
+   * recognised as promises — so the file has to contain "fully insured" and "the best
+   * rates" in order to refuse them. Caught by this very lint on the commit that added
+   * them, which is the gate working on its author.
+   */
+  'tests/claimLiterals.test.ts',
 ];
 
 /** True for a file that names these terms in order to forbid them. */

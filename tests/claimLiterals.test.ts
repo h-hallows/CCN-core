@@ -11,6 +11,11 @@
  * that fires on "We are open on Saturdays" gets switched off, and then it catches
  * nothing at all.
  *
+ * ON THE GATE LIST. This file quotes the live site's "fully insured" and "the best
+ * rates" in order to assert that R21 recognises them, so it is in
+ * `IDENTIFIER_GATE_FILES` beside `tests/invariants.test.ts` — the same category as any
+ * rule written down: it has to contain the thing it refuses. See INVARIANTS.md I9.
+ *
  * It has already earned itself. Pointed at the public platform it found 141 sentences,
  * and one of them was "we aim to call back within the hour and put names forward the
  * same day" — a published response-time promise with nothing measuring it, which is the
