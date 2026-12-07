@@ -19,7 +19,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { CLAIM_MIN_LENGTH, findClaimLiteralHits } from '../src/lint/claimLiterals.mjs';
-import { CLAIMS } from '../src/claims/registry';
+import { CLAIMS } from '../src/claims/registry.mjs';
 
 const register = { claims: CLAIMS };
 const hits = (text: string) => findClaimLiteralHits(text, register);

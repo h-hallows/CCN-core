@@ -18,7 +18,7 @@ import {
   LINTED_EXTENSIONS,
 } from './forbidden.mjs';
 import { findClaimLiteralHits } from './claimLiterals.mjs';
-import { CLAIMS } from '../claims/registry.ts';
+import { CLAIMS } from '../claims/registry.mjs';
 
 const ROOT = process.cwd();
 const targets = process.argv.slice(2);

@@ -1,6 +1,17 @@
 /**
  * Every claim the platform makes, and what makes each one true.
  *
+ * PLAIN JAVASCRIPT, with the types beside it in `registry.d.mts`. The R21 lint rule
+ * reads this register to know which claim ids exist, and `ccn-lint` runs from plain
+ * `node` with no loader — pointed at a `.ts` file inside `node_modules` Node refuses to
+ * strip types at all:
+ *
+ *   ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING … src/claims/registry.ts
+ *
+ * which is how this file came to be `.mjs`. `src/lint/forbidden.mjs` is the same shape
+ * for the same reason, and the two are the only modules in this package that a plain
+ * node process has to be able to import.
+ *
  * THE RULE FOR ADDING ONE. A sentence that asserts something about this service may not
  * be written into a page. It is registered here with a binding, and the page renders
  * `<Claim id="…" />`. There is no third option: an unregistered assertion is deleted,
@@ -21,7 +32,6 @@
  * That is the behaviour the whole register exists for: the claim goes dark at the moment
  * it became false, rather than at the moment somebody notices.
  */
-import type { Claim } from './types';
 
 /**
  * Ninety days, in the one place the recency of a practice claim is decided.
@@ -33,7 +43,7 @@ import type { Claim } from './types';
  */
 const RECENT = "now() - interval '90 days'";
 
-export const CLAIMS: readonly Claim[] = [
+export const CLAIMS = [
   /* -------------------------------------------------------------------------------
    * recorded — bound to the existence of compliance records
    * ------------------------------------------------------------------------------- */
@@ -236,18 +246,18 @@ export const CLAIMS: readonly Claim[] = [
 ];
 
 /** One claim by id, or undefined. */
-export function claim(id: string): Claim | undefined {
+export function claim(id) {
   return CLAIMS.find((c) => c.id === id);
 }
 
 /** Every claim that may render on this route. `'*'` surfaces match every route. */
-export function claimsOn(route: string): Claim[] {
+export function claimsOn(route) {
   return CLAIMS.filter(
     (c) => !c.withheldUntil && c.surfaces.some((s) => s === '*' || s === route),
   );
 }
 
 /** Registered but not rendering, with the reason. Printed by the claims script. */
-export function withheldClaims(): Claim[] {
+export function withheldClaims() {
   return CLAIMS.filter((c) => Boolean(c.withheldUntil));
 }
