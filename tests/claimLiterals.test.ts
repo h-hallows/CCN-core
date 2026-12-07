@@ -108,6 +108,78 @@ describe('how a writer clears a line', () => {
   });
 });
 
+describe('what measuring it against three repositories changed', () => {
+  it('lets an error message through', () => {
+    /*
+     * About half the first run's hits on the public platform were operational microcopy:
+     * "We could not take that just now. Please call us instead." Registering an error
+     * message as a claim is absurd, and flagging it is the "fighting the writer" failure
+     * that gets a heuristic deleted.
+     */
+    expect(hits('<p>We could not take that just now. Please call us instead — it is '
+      + 'quicker anyway.</p>')).toEqual([]);
+    expect(hits('<p>Temporarily unavailable. Please call us and we will send it to '
+      + 'you.</p>')).toEqual([]);
+  });
+
+  it('lets a class list through', () => {
+    // `break-all` matched the universal `all` on a word boundary. Two of eighteen hits
+    // on the console were Tailwind strings.
+    expect(hits('<span className="mt-0.5 break-all font-mono text-[0.625rem]">x</span>'))
+      .toEqual([]);
+  });
+
+  it('lets a form\'s example answer through', () => {
+    // A model answer showing a family what detail helps is an assertion about somebody's
+    // mother, not about the service.
+    expect(hits('<textarea placeholder="If she is unsettled at 3am it is almost always '
+      + 'her hip, not confusion." />')).toEqual([]);
+  });
+
+  it('calls an interval a promise and a reply a practice', () => {
+    /*
+     * The split that makes two severities possible. An interval or a warranty is what
+     * § 1812.533(b)(1) attaches to and is always an error; "we will call you back" is
+     * what every contact form says and is ratcheted.
+     */
+    const promise = hits('<p>Tell us what is needed and we will call you back, usually '
+      + 'within the hour if somebody is discharging today.</p>');
+    expect(promise).toHaveLength(1);
+    expect(promise[0]!.kind).toBe('promise');
+    expect(promise[0]!.why).toMatch(/1812\.533\(b\)\(1\)/);
+
+    const practice = hits('<p>Tell us what is needed and we will call you back about '
+      + 'the days you need covered.</p>');
+    expect(practice).toHaveLength(1);
+    expect(practice[0]!.kind).toBe('practice');
+  });
+
+  it('does not call an ordinary intensifier a promise', () => {
+    /*
+     * The first version of the promise list carried a bare `all|every|always|never`, and
+     * against the ten curated area pages it flagged "a downstairs room that was never
+     * meant to be a bedroom" and "which is almost always the thing". Those are English,
+     * not advertising.
+     */
+    const found = hits('<p>The hard part is that the person ends up in a downstairs room '
+      + 'that was never meant to be a bedroom, and we hear it every week.</p>');
+    expect(found.every((h) => h.kind === 'practice')).toBe(true);
+  });
+
+  it('calls the live site\'s four worst claims promises', () => {
+    for (const sentence of [
+      'Our screening process is designed to ensure total safety, compliance, and '
+        + 'clinical competence for every placement we make.',
+      'All of the caregivers we refer are fully insured and bonded for your protection.',
+      'We work on your behalf, securing the best rates available anywhere in the city.',
+    ]) {
+      const found = hits(`<p>${sentence}</p>`);
+      expect(found.length, sentence).toBeGreaterThan(0);
+      expect(found[0]!.kind, sentence).toBe('promise');
+    }
+  });
+});
+
 describe('the register itself passes the rule', () => {
   it('flags nothing in its own sentences', () => {
     /*

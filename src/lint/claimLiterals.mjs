@@ -32,10 +32,107 @@
  * claim this register was built around is a response-time promise, and a number with a
  * unit after it is the most load-bearing kind of sentence a service can publish.
  */
-const ASSERTION = /\b(we|our|all|every|always|never|guarantee|guaranteed|ensure|ensures|ensuring|within \d+)\b/i;
+const ASSERTION = /\b(we|our|all|every|always|never|guarantee|guaranteed|ensure|ensures|ensuring)\b/i;
+
+/**
+ * THE TWO TIERS, and the reason the rule has them.
+ *
+ * Measured over the public platform, a single severity could not work. Forty-three
+ * sentences under `app/` and `components/` matched, and they are not one kind of thing:
+ *
+ *   "we aim to call back within the hour and put names forward the same day"
+ *   "ensure total safety, compliance, and clinical competence"      (the live site)
+ *
+ * versus
+ *
+ *   "Tell us what is needed and we will call you back."
+ *   "Somebody reads it. If it looks like a fit, we call you."
+ *
+ * The first pair are PROMISES: an interval or a universal, measurable, and the thing
+ * § 1812.533(b)(1) attaches to. The second pair are a form saying it will reply, which
+ * every contact form on earth says and which this business plainly intends. Treating
+ * them the same means either letting a response-time promise through or fighting the
+ * writer over "we will call you back" — and the second is how a rule gets deleted.
+ *
+ * So a promise is an error, always, with no baseline to hide behind. A statement of
+ * practice counts against a baseline that may only go down.
+ */
+const PROMISE = new RegExp([
+  // an interval, with or without a digit — "within the hour" is the one the platform
+  // publishes three times, and it has no digit in it
+  'within (?:the |a |an )?(?:hour|day|minute|week|month|\\d+)',
+  'same (?:day|working day|afternoon)',
+  '\\b(?:24/7|around the clock|day or night|any hour)\\b',
+  'immediately|straight away|at once',
+  /*
+   * A WARRANTY OR A SUPERLATIVE, and NOT a bare universal. The first version of this
+   * list carried `all|every|always|never`, and measured against the ten curated area
+   * pages it flagged "a downstairs room that was never meant to be a bedroom" and "night
+   * cover so the spouse can sleep, which is almost always the thing" — ordinary English
+   * intensifiers in prose about somebody's house. A rule that calls those § 1812.533
+   * promises is a rule the next writer turns off.
+   *
+   * What stays is the vocabulary of the four worst claims on the live site — "ensure
+   * total safety, compliance, and clinical competence", "fully insured", "securing the
+   * best rates" — plus the superlatives a price claim needs. A bare universal is still
+   * caught by the practice tier, which is ratcheted rather than fatal.
+   */
+  '\\b(?:guarantee|guaranteed|guarantees|ensure|ensures|ensuring|fully|total(?:ly)? (?:safe|safety|compliance|competence)|best|cheapest|lowest|unbeatable)\\b',
+].join('|'), 'i');
 
 /** Below this, a sentence is a label or a heading rather than a claim. */
 export const CLAIM_MIN_LENGTH = 40;
+
+/**
+ * A statement about THIS request, which is not a claim about the service.
+ *
+ * MEASURED, NOT GUESSED. The first run of this rule over the public platform returned
+ * twenty errors in `app/` and `components/`, and about half were operational microcopy:
+ * "We could not take that just now. Please call us instead", "This has not saved yet",
+ * "Temporarily unavailable. Please call us and we will send it to you." Each is a
+ * first-person sentence over forty characters containing "we", and none of them is a
+ * claim — they describe what just happened to one person's form.
+ *
+ * Registering an error message as a claim would be absurd, and leaving the rule to flag
+ * them would be the "fighting the writer" failure the heuristic is supposed to avoid. So
+ * a failure statement is excluded by its own vocabulary, which is small and stable: the
+ * words a page uses when something has gone wrong.
+ *
+ * What is NOT excluded, deliberately, is a promise about what happens next — "we will
+ * call you back, usually within the hour" is a response-time claim whether it appears in
+ * a hero or in an API response body, and the platform publishes three of those.
+ */
+const FAILURE_MICROCOPY =
+  /\b(could not|couldn'?t|cannot|can'?t|unavailable|not saved|try again|went wrong|no longer valid|temporarily|is down|unreachable|failed)\b/i;
+
+/**
+ * Example text in a form field, which is the household's words rather than the
+ * registry's.
+ *
+ * `components/HouseholdProfile.tsx` carries "If she is unsettled at 3am it is almost
+ * always her hip, not confusion" as a placeholder — a model answer showing a family what
+ * kind of detail helps. It contains "always", it is long, and it is an assertion about
+ * somebody's mother rather than about the service. Matched on the line's own attribute
+ * rather than on the sentence, because the sentence is indistinguishable from prose and
+ * the attribute is not.
+ */
+const EXAMPLE_PROP = /\b(placeholder|example|examples|hint|sample)\s*[=:]/i;
+
+/**
+ * A class list, which is not a sentence.
+ *
+ * `components/Documents.tsx` carries `"mt-0.5 break-all font-mono text-[0.625rem]"`, and
+ * `break-all` matched the universal `all` on a word boundary. Tailwind strings are long,
+ * quoted, and full of English fragments; prose is not full of hyphens, colons and
+ * digits. Measured on the console, where this was two of eighteen hits.
+ */
+function looksLikeClassList(sentence) {
+  const tokens = sentence.split(/\s+/).filter(Boolean);
+  if (tokens.length < 2) return false;
+  if (/[.,!?;]\s|[.!?]$/.test(sentence)) return false;
+  const codey = tokens.filter((t) => /[-:[\]/]|\d/.test(t)).length;
+  return codey / tokens.length > 0.4;
+}
 
 /** `{/* claim:some.id *\/}` — one or more ids on one pragma. */
 const PRAGMA = /claim:([a-z][a-z0-9]*(?:\.[a-z0-9-]+)+)/g;
@@ -108,6 +205,7 @@ export function findClaimLiteralHits(text, register) {
     if (!known.has(id)) {
       hits.push({
         line: lineOf(text, `claim:${id}`),
+        kind: 'promise',
         match: `claim:${id}`,
         why: `no claim is registered as "${id}". A pragma naming a claim that does not `
           + 'exist reads as cleared and clears nothing.',
@@ -119,18 +217,29 @@ export function findClaimLiteralHits(text, register) {
   if (named.size > 0) return hits;
 
   for (const { number, line } of candidateLines(text)) {
+    if (EXAMPLE_PROP.test(line)) continue;
     for (const literal of stringsIn(line)) {
       const sentence = literal.trim();
       if (sentence.length < CLAIM_MIN_LENGTH) continue;
       if (!ASSERTION.test(sentence)) continue;
+      if (FAILURE_MICROCOPY.test(sentence)) continue;
+      if (looksLikeClassList(sentence)) continue;
       // Already the register's own words, rendered from it or copied from it.
       if (registered.some((r) => r.includes(normalise(sentence)))) continue;
+      const promise = PROMISE.test(sentence);
       hits.push({
         line: number,
+        kind: promise ? 'promise' : 'practice',
         match: sentence.length > 90 ? `${sentence.slice(0, 87)}…` : sentence,
-        why: 'this reads as a claim about the service and no registered claim carries '
-          + 'it. Register it in CCN-core src/claims/registry.ts with a binding and '
-          + 'render <Claim id="…" />, or name the claim in a {/* claim:<id> */} pragma.',
+        why: promise
+          ? 'this is a measurable promise — an interval, a universal or a warranty — and '
+            + 'no registered claim carries it. Civil Code § 1812.533(b)(1) attaches to '
+            + 'it the moment it is published. Register it in CCN-core '
+            + 'src/claims/registry.mjs with a binding that supports it, or delete it.'
+          : 'this reads as a claim about the service and no registered claim carries '
+            + 'it. Register it in CCN-core src/claims/registry.mjs with a binding and '
+            + 'render <Claim id="…" />, or name the claim in a {/* claim:<id> */} '
+            + 'pragma.',
       });
     }
   }

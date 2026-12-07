@@ -21,7 +21,46 @@ import { findClaimLiteralHits } from './claimLiterals.mjs';
 import { CLAIMS } from '../claims/registry.mjs';
 
 const ROOT = process.cwd();
-const targets = process.argv.slice(2);
+const argv = process.argv.slice(2);
+
+/**
+ * THE R21 RATCHET, and why this is a flag rather than a severity.
+ *
+ * Introducing a heuristic rule to a repository that already has copy in it has three
+ * usual answers, and two of them are bad. Fail the build: a red CI on the day the rule
+ * ships, and somebody deletes the rule rather than rewriting forty paragraphs of
+ * marketing in an afternoon. Warn: the count is printed, nobody reads it, and the number
+ * grows — which is how the lint in this repository came to have never run at all.
+ *
+ * So: a baseline that may not be exceeded. `--claims-max 43` means "there are
+ * forty-three unregistered claims today, and a forty-fourth fails the build". New copy
+ * carries its claim or does not ship; the backlog is a number in a package script that
+ * only goes down, and the lint says so when it drops.
+ *
+ * AND R21 RUNS ONLY WHEN THE FLAG IS PRESENT, which is the other thing measuring it
+ * taught. Pointed at the operator console it returned eighteen hits — "Every live case
+ * has at least two eligible alternates", "Every referred provider has complete registry
+ * paperwork on file" — and every one of them is a screen describing its own check to the
+ * one operator who reads it. The console has no public surface and makes no
+ * advertisement; R21 is about what a stranger is promised.
+ *
+ * So a repository opts in by passing `--claims-max`, and the public platform's
+ * `package.json` carries it with its baseline. `CCN-external: tests/claims.test.ts`
+ * asserts the flag is still in that script, because opting in and then quietly dropping
+ * the flag would be the one way to turn this off without touching a rule.
+ */
+const maxFlag = argv.indexOf('--claims-max');
+const CLAIMS_MAX = maxFlag === -1 ? 0 : Number(argv[maxFlag + 1]);
+const targets = maxFlag === -1
+  ? argv
+  // The flag and its value, and nothing else: filtering on `i !== maxFlag + 1` alone
+  // dropped the first target whenever the flag was absent, because -1 + 1 is 0.
+  : argv.filter((_, i) => i !== maxFlag && i !== maxFlag + 1);
+
+if (maxFlag !== -1 && !Number.isFinite(CLAIMS_MAX)) {
+  console.error('ccn-lint: --claims-max needs a number');
+  process.exit(2);
+}
 
 if (targets.length === 0) {
   console.error('usage: ccn-lint <dir> [dir...]');
@@ -95,6 +134,8 @@ function locate(text, index) {
 const findings = [];
 /** R21 in editorial content: printed with a count, never a build failure. */
 const warnings = [];
+/** R21 under app/ and components/: counted against the baseline. */
+const claimFindings = [];
 
 for (const target of targets) {
   for (const file of walk(resolve(ROOT, target))) {
@@ -173,14 +214,22 @@ for (const target of targets) {
      * title is still a forbidden word somebody will copy onto a page.
      */
     const rendersToAReader = /(^|\/)(app|components|content)\//.test(rel);
-    if (rendersToAReader && !/\.test\.[jt]sx?$/.test(rel)
+    if (maxFlag !== -1 && rendersToAReader && !/\.test\.[jt]sx?$/.test(rel)
         && (ext === '.tsx' || ext === '.ts' || ext === '.mdx')) {
       const editorial = rel.startsWith('content/') || rel.includes('/content/');
       for (const hit of findClaimLiteralHits(raw, { claims: CLAIMS })) {
-        (editorial ? warnings : findings).push({
+        const finding = {
           file: rel, line: hit.line, col: 1, invariant: 'R21',
-          message: `unregistered claim: "${hit.match}" — ${hit.why}`,
-        });
+          message: `unregistered ${hit.kind}: "${hit.match}" — ${hit.why}`,
+        };
+        /*
+         * A PROMISE IS ALWAYS AN ERROR, in editorial content as much as on a page: an
+         * interval or a universal is what § 1812.533(b)(1) attaches to, and a backlog is
+         * not a reason to publish one. A statement of practice is ratcheted.
+         */
+        if (hit.kind === 'promise') findings.push(finding);
+        else if (editorial) warnings.push(finding);
+        else claimFindings.push(finding);
       }
     }
 
@@ -201,6 +250,34 @@ for (const target of targets) {
  * a hundred lines scrolls past; a number that went from 141 to 138 is something somebody
  * can work against.
  */
+/*
+ * The ratchet. Over the baseline is a failure that names the new ones; under it is a
+ * message asking for the number to be lowered, which is how the backlog gets retired
+ * rather than forgotten.
+ */
+if (claimFindings.length > CLAIMS_MAX) {
+  const over = claimFindings.length - CLAIMS_MAX;
+  console.error(
+    `ccn-lint: ${claimFindings.length} unregistered claims under app/ and components/, `
+    + `and the agreed maximum is ${CLAIMS_MAX} — ${over} too many.\n`
+    + '  A sentence asserting something about the service is registered in CCN-core\n'
+    + '  src/claims/registry.mjs with a binding and rendered from there, or it is\n'
+    + '  deleted. There is no third option and no suppression comment.\n',
+  );
+  for (const f of claimFindings) findings.push(f);
+} else if (claimFindings.length < CLAIMS_MAX) {
+  console.log(
+    `ccn-lint: ${claimFindings.length} unregistered claims under app/ and components/, `
+    + `below the agreed maximum of ${CLAIMS_MAX}.\n`
+    + `  Lower --claims-max to ${claimFindings.length} so the number cannot drift back up.`,
+  );
+} else if (CLAIMS_MAX > 0) {
+  console.log(
+    `ccn-lint: ${claimFindings.length} unregistered claims under app/ and components/, `
+    + 'at the agreed maximum. A new one fails the build.',
+  );
+}
+
 if (warnings.length > 0) {
   console.warn(
     `ccn-lint: ${warnings.length} unregistered claim`
