@@ -216,10 +216,28 @@ export function findClaimLiteralHits(text, register) {
   // page is rendering, and that is the decision this rule exists to force.
   if (named.size > 0) return hits;
 
+  /** Everything a reader sees: quoted strings line by line, then JSX text as a whole. */
+  const candidates = [];
   for (const { number, line } of candidateLines(text)) {
     if (EXAMPLE_PROP.test(line)) continue;
-    for (const literal of stringsIn(line)) {
-      const sentence = literal.trim();
+    for (const literal of stringsIn(line)) candidates.push({ number, sentence: literal });
+  }
+  /*
+   * Comments are stripped for the JSX pass too, and separately, because `candidateLines`
+   * works line by line and the paragraphs this pass reads span lines. Without it the
+   * long explanatory comments in these pages — which quote the sentences they are about
+   * — would be read as copy.
+   */
+  const stripped = text
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
+    .replace(/^\s*\/\/.*$/gm, '');
+  for (const { sentence, index } of jsxText(stripped)) {
+    candidates.push({ number: stripped.slice(0, index).split('\n').length, sentence });
+  }
+
+  for (const { number, sentence: raw } of candidates) {
+    {
+      const sentence = raw.trim();
       if (sentence.length < CLAIM_MIN_LENGTH) continue;
       if (!ASSERTION.test(sentence)) continue;
       if (FAILURE_MICROCOPY.test(sentence)) continue;
@@ -246,16 +264,38 @@ export function findClaimLiteralHits(text, register) {
   return hits;
 }
 
-/** JSX text between tags, and quoted strings long enough to be prose. */
+/** Quoted strings on one line, long enough to be prose. */
 function* stringsIn(line) {
-  // Quoted strings, single, double and template, non-greedy and without escapes —
-  // a prose sentence does not contain an escaped quote often enough to matter, and a
-  // regex that handles them is a regex nobody can read.
+  // Single, double and template, non-greedy and without escapes — a prose sentence does
+  // not contain an escaped quote often enough to matter, and a regex that handles them
+  // is a regex nobody can read.
   for (const m of line.matchAll(/'([^'\\]{20,})'|"([^"\\]{20,})"|`([^`\\$]{20,})`/g)) {
     yield m[1] ?? m[2] ?? m[3] ?? '';
   }
-  // JSX text: between a > and a <, with no braces, which is what a reader sees.
-  for (const m of line.matchAll(/>([^<>{}]{20,})</g)) yield m[1] ?? '';
+}
+
+/**
+ * JSX text, WHICH IS USUALLY NOT ON ONE LINE, and that mattered more than it sounds.
+ *
+ * The first version of this rule scanned line by line and matched `>text<` within a
+ * single line. Almost no prose in these applications is written that way — a paragraph
+ * in a JSX page is wrapped across four or five lines between its tags — so the rule was
+ * reading the quoted strings and the one-line labels and missing the actual copy. It
+ * found 141 sentences and the pages have far more than that.
+ *
+ * Caught by adding three paragraphs to the privacy notice and watching the count not
+ * move. A rule whose number does not change when you add copy it is supposed to read is
+ * not measuring anything.
+ *
+ * So this scans the whole document across newlines, between a `>` and a `<` with no
+ * braces in between — braces mean an expression, and an expression is not a literal.
+ * Whitespace is collapsed so a sentence wrapped over four lines is one sentence.
+ */
+function* jsxText(text) {
+  for (const m of text.matchAll(/>([^<>{}]{20,})</gs)) {
+    const sentence = (m[1] ?? '').replace(/\s+/g, ' ').trim();
+    if (sentence.length >= 20) yield { sentence, index: m.index ?? 0 };
+  }
 }
 
 function normalise(s) {
