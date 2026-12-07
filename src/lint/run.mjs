@@ -18,6 +18,7 @@ import {
   LINTED_EXTENSIONS,
 } from './forbidden.mjs';
 import { findClaimLiteralHits } from './claimLiterals.mjs';
+import { findSchemaTypeHits } from './schemaType.mjs';
 import { CLAIMS } from '../claims/registry.mjs';
 
 const ROOT = process.cwd();
@@ -233,6 +234,23 @@ for (const target of targets) {
       }
     }
 
+    /*
+     * R22 — no structured data declares this business a medical anything. Always an
+     * error, in every repository, with no flag to opt in and no baseline: a
+     * `MedicalBusiness` node is a machine-readable § 1812.533(b)(4) violation, and the
+     * reason the rule exists is that schema gets added by plugins and contractors who
+     * have read none of this. There is nothing to ratchet.
+     */
+    if (!isIdentifierGateFile(rel)) {
+      for (const hit of findSchemaTypeHits(text)) {
+        const { line, col } = locate(text, hit.index);
+        findings.push({
+          file: rel, line, col, invariant: 'R22',
+          message: `schema @type "${hit.match}" — ${hit.why}`,
+        });
+      }
+    }
+
     if (ext === '.md' || ext === '.txt' || ext === '.json'
         || isStatutoryPath(rel) || isIdentifierGateFile(rel)) continue;
     for (const hit of findIdentifierHits(text)) {
@@ -293,7 +311,7 @@ if (warnings.length > 0) {
 }
 
 if (findings.length === 0) {
-  console.log(`ccn-lint: clean (I1, I2, I7, I8, I9, R21) — ${targets.join(' ')}`);
+  console.log(`ccn-lint: clean (I1, I2, I7, I8, I9, R21, R22) — ${targets.join(' ')}`);
   process.exit(0);
 }
 

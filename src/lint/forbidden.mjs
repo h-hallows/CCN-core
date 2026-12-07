@@ -265,6 +265,11 @@ export const IDENTIFIER_GATE_FILES = [
    * them, which is the gate working on its author.
    */
   'tests/claimLiterals.test.ts',
+  /*
+   * R22's own tests, which have to contain `MedicalBusiness`, `HomeHealthCareService`
+   * and the rest in order to assert they are refused. Same category.
+   */
+  'tests/schemaType.test.ts',
 ];
 
 /** True for a file that names these terms in order to forbid them. */
