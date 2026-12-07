@@ -303,4 +303,36 @@ describe('what the login does not buy', () => {
       return tx.query(`CREATE TABLE claim_cannot_create (id int)`);
     })).rejects.toThrow(/permission denied/i);
   });
+
+  it('can read every view in the schema, not only every table', async () => {
+    /*
+     * WHAT THIS CAUGHT, one migration after it was written down. 0048 had to DROP
+     * `v_unvalidated_constraint_violations` to change its function's return type, and a
+     * GRANT is not part of a view's definition — it is a separate catalogue entry keyed
+     * on the object, so the recreated view had no privileges at all. 0040's
+     * `GRANT … ON ALL TABLES IN SCHEMA public` had covered the old one and ran long
+     * before the new one existed. Eight tests failed with `permission denied for view`,
+     * and on the deployment it would have been the compliance screen raising it at an
+     * operator.
+     *
+     * So the rule, not the instance: every view this schema has, read by the role the
+     * console connects as. The next view somebody recreates fails here.
+     */
+    const views = await db.query<{ viewname: string }>(
+      `SELECT viewname FROM pg_views WHERE schemaname = 'public' ORDER BY viewname`);
+    expect(views.length, 'no views at all — has one been dropped?').toBeGreaterThan(0);
+
+    const unreadable: string[] = [];
+    for (const { viewname } of views) {
+      const [row] = await db.query<{ ok: boolean }>(
+        `SELECT has_table_privilege('ccn_console', $1, 'SELECT') AS ok`, [viewname]);
+      if (!row!.ok) unreadable.push(viewname);
+    }
+    expect(
+      unreadable,
+      'a view in this schema is not readable by ccn_console. A DROP and CREATE loses the '
+      + 'grant: add `GRANT SELECT ON TABLE <view> TO ccn_console` to the migration that '
+      + 'recreated it.',
+    ).toEqual([]);
+  });
 });
