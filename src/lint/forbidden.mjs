@@ -321,3 +321,16 @@ export function findIdentifierHits(text) {
 export const LINTED_EXTENSIONS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mjs', '.md', '.txt', '.json', '.sql',
 ]);
+
+/*
+ * R22's lists, re-exported from the lint entry point.
+ *
+ * `package.json` maps `./lint` to this file, so an application importing
+ * `FORBIDDEN_SCHEMA_TYPES` from `@h-hallows/core/lint` was getting `undefined` and a
+ * test asserting over it failed with "not iterable". Re-exported here rather than adding
+ * a second export path: there is one lint entry point and it should carry the whole
+ * ruleset.
+ */
+export {
+  FORBIDDEN_SCHEMA_TYPES, PERMITTED_SCHEMA_TYPES, findSchemaTypeHits,
+} from './schemaType.mjs';
