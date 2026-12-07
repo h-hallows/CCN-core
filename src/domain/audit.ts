@@ -368,6 +368,12 @@ export const UNAUDITED_TABLES: Record<string, string> = {
   audit_log:
     'The log itself. Reading it IS audited — as the audit_log view, not as a row of it.',
   _migrations: 'Infrastructure. Exempt from RLS for the same reason.',
+  advertising_snapshots:
+    'The § 1812.533(c) evidence behind the register — migration 0056. It holds the text '
+    + 'of public web pages and nothing about a household or a provider, so a read of it '
+    + 'reveals nothing an audit trail exists to track; and it is written by a CI job '
+    + 'rather than by an operator, so there is no actor to record. The register itself, '
+    + 'advertising_log, IS audited as the `advertisement` entity.',
 
   // Join tables. Reached through the entity they attach to, never read on their own.
   household_users: 'Membership. Audited as the user it grants.',

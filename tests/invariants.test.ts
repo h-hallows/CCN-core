@@ -711,6 +711,18 @@ describe('append-only means TRUNCATE too', () => {
     'advertising_log', 'assignment_log', 'audit_log', 'credential_events', 'disclosures',
     'documents', 'fee_schedules', 'metric_events', 'rate_ranges', 'referral_feedback',
     'referrals', 'timeline_entries',
+    /*
+     * THE THIRTEENTH, and it is append-only in a slightly different way worth naming.
+     * `advertising_snapshots` (0056) is the § 1812.533(c) evidence behind the register,
+     * and its row guard refuses an UPDATE outright while refusing a DELETE only inside
+     * thirteen months — the statute requires a year, and pruning past that is housework.
+     *
+     * It belongs in this list regardless, because the pairing this test asserts is about
+     * TRUNCATE: a statement that empties the table walks straight past a row-level
+     * retention floor, which is precisely the hole 0031 was written for after
+     * `fee_schedules` had it.
+     */
+    'advertising_snapshots',
   ] as const;
 
   /*

@@ -122,3 +122,37 @@ export const rateRanges = pgTable('rate_ranges', {
   check('rate_range_ordered', sql`${t.high} >= ${t.low}`),
   index('rate_ranges_in_force').on(t.serviceKey, t.credentialLevel, t.effectiveFrom),
 ]);
+
+/**
+ * The evidence behind the § 1812.533(c) register — migration 0056.
+ *
+ * `advertisingLog` above is the REGISTER: what was advertised, where, and between which
+ * dates. This is what each advertised page actually said on each capture, with a hash so
+ * an unchanged page is provably unchanged, and with the registered claims it carried —
+ * because in a dispute the question is not only what the page said but what the business
+ * held to make it true on that date.
+ *
+ * Append-only, and a row younger than thirteen months cannot be deleted: § 1812.533(c)
+ * requires a year, and thirteen months means a January query can still answer for the
+ * previous January. The floor is a trigger rather than a rule in the pruning script,
+ * because the script is the thing most likely to be rewritten by somebody who has not
+ * read the statute.
+ */
+export const advertisingSnapshots = pgTable('advertising_snapshots', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  capturedAt: timestamp('captured_at', { withTimezone: true }).notNull().defaultNow(),
+  /** `platform` is this application; `wordpress` is the live site the duty attaches to. */
+  source: text('source').notNull(),
+  url: text('url').notNull(),
+  contentSha: text('content_sha').notNull(),
+  text: text('text').notNull(),
+  /** Empty for the WordPress property, which predates the register. */
+  claimIds: text('claim_ids').array().notNull().default(sql`'{}'`),
+  releaseSha: text('release_sha'),
+  recordedBy: text('recorded_by').notNull().default('advertising-snapshot'),
+}, (t) => [
+  index('advertising_snapshots_url_idx').on(t.source, t.url, t.capturedAt),
+  index('advertising_snapshots_captured_idx').on(t.capturedAt),
+  check('advertising_snapshots_source', sql`${t.source} IN ('platform', 'wordpress')`),
+  check('advertising_snapshots_sha', sql`${t.contentSha} ~ '^[0-9a-f]{64}$'`),
+]);

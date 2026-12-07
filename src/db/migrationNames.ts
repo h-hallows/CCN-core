@@ -75,4 +75,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0053_the_next_introduction_is_the_commitment.sql',
   '0054_the_console_may_step_down_into_the_matcher.sql',
   '0055_a_testimonial_may_not_describe_the_registry_working.sql',
+  '0056_the_evidence_behind_the_advertising_register.sql',
 ];
