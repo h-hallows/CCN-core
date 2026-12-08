@@ -154,7 +154,7 @@ export const PER_REQUEST_PREFIXES = [
   '/portal', '/portal-file', '/pro', '/partner', '/invite', '/login', '/api',
   '/today', '/intake', '/roster', '/applications', '/cases', '/match', '/requests',
   '/submissions', '/partners', '/compliance', '/measure', '/register', '/rates',
-  '/advertising', '/audit',
+  '/advertising', '/audit', '/people',
 ] as const;
 
 /**
