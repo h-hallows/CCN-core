@@ -117,7 +117,16 @@ export const CLAIMS = [
        */
       mustSatisfy: '<= 24',
     },
-    surfaces: ['/', '/how-it-works'],
+    /*
+     * `/partner/sheet` IS LISTED WHILE THE CLAIM IS WITHHELD, and this is the one entry
+     * where that combination means something. The T59 handout asks for this section and
+     * gets nothing, because a withheld claim renders nowhere — so the sheet has six
+     * sections today and seven the day the measurement supports a sentence, with nobody
+     * editing a document. A surface list on a withheld claim is where it WILL render,
+     * and this one was added by the sheet builder refusing to put it on a surface the
+     * register had not named.
+     */
+    surfaces: ['/', '/how-it-works', '/partner/sheet'],
     review: 'monthly',
     owner: 'operator',
     /*
