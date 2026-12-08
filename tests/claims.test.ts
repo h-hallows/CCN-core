@@ -170,6 +170,33 @@ describe('the register itself', () => {
     ).toEqual([]);
   });
 
+  /**
+   * The bindings whose test lives in a consuming repository rather than here, with the
+   * reason for each one written down.
+   *
+   * WHY THIS LIST IS NOT AN ESCAPE HATCH, which is the obvious objection to it. A
+   * structural claim binds to a fact about the system's construction, and some of those
+   * facts are not facts about THIS package: whether the public site loads a third-party
+   * script is a fact about the public site's source tree, and no test in core can see
+   * that tree. The alternative is a claim with no binding, which is the thing the
+   * register exists to refuse.
+   *
+   * What keeps it honest is that it is a closed list with a named repository, and the
+   * build gate in the consuming application resolves the id for real — it searches its
+   * own `tests/` directory and fails the build if the test is not there. So a test
+   * renamed in the public repository stops that repository's build; an id invented here
+   * and never written as a test anywhere stops it too. This list only says "do not look
+   * for it in core", and the entry has to say where to look instead.
+   */
+  const BOUND_ELSEWHERE: Record<string, string> = {
+    'T70.no-third-party':
+      'CCN-external tests/noThirdParty.test.ts. The fact is the shape of that '
+      + 'repository\'s own source tree — no script element with a src, no fetch or beacon '
+      + 'to an absolute URL, no image or frame from another origin, anywhere under app/, '
+      + 'components/ or lib/ — and nothing in this package can see that tree. The '
+      + 'public build resolves the id against its own suite and fails without it.',
+  };
+
   it('resolves every `test` binding to a test that exists in this suite', async () => {
     /*
      * The binding a structural claim rests on. `src/claims/registry.ts` names test ids
@@ -182,16 +209,60 @@ describe('the register itself', () => {
       .filter((f) => /\.test\.tsx?$/.test(f))
       .map((f) => readFileSync(join(ROOT, 'tests', f), 'utf8'))
       .join('\n');
+    /*
+     * THE IDS AS TEST NAMES, NOT AS TEXT ANYWHERE IN THE SUITE — a tightening this file
+     * needed and only revealed itself when the first exemption was written.
+     *
+     * `suite.includes(id)` was the check, and `suite` is every test file concatenated,
+     * THIS one included. So an id mentioned in a comment, in a manifest, or in a string
+     * somewhere satisfied it: a claim could be bound to a test that does not exist as
+     * long as somebody had once typed its name. The first `BOUND_ELSEWHERE` entry passed
+     * the binding check for exactly that reason, by quoting the id in its own
+     * explanation.
+     *
+     * Matched on the `it(` / `describe(` title instead, which is the same shape the
+     * manifest sweep above uses and the only place an id genuinely names a test.
+     */
+    const declared = new Set(
+      [...suite.matchAll(/(?:it|describe)\(\s*['"`]((?:I|T)\d+\.[a-z0-9-]+)/g)]
+        .map((m) => m[1]!),
+    );
     const missing = CLAIMS
       .filter((c) => c.binding.via === 'test')
       .map((c) => ({ c, id: (c.binding as { testId: string }).testId }))
-      .filter(({ id }) => !suite.includes(id))
+      .filter(({ id }) => !declared.has(id) && !(id in BOUND_ELSEWHERE))
       .map(({ c, id }) => `${c.id} -> ${id}`);
     expect(
       missing,
       'a structural claim names a test that does not exist. Either the test was renamed '
       + 'or the claim is an assertion about the system made by the people who could '
       + 'change it.',
+    ).toEqual([]);
+
+    /*
+     * And the exemption cannot outlive its reason. An id that IS in this suite and also
+     * listed as bound elsewhere means somebody wrote the test here after all and left
+     * the entry behind — at which point the entry is a lie about where to look.
+     */
+    const stale = Object.keys(BOUND_ELSEWHERE).filter((id) => declared.has(id));
+    expect(
+      stale,
+      'this id is listed as bound in another repository and is also in this suite. '
+      + 'Remove the entry: it now says to look in the wrong place.',
+    ).toEqual([]);
+
+    /*
+     * And it cannot be a list of ids nothing claims. An orphan entry is how a closed
+     * list becomes an open one — somebody adds a name "for later" and the next person
+     * reads the list as permission.
+     */
+    const bound = new Set(
+      CLAIMS.filter((c) => c.binding.via === 'test')
+        .map((c) => (c.binding as { testId: string }).testId),
+    );
+    expect(
+      Object.keys(BOUND_ELSEWHERE).filter((id) => !bound.has(id)),
+      'this id is exempted and no claim binds to it.',
     ).toEqual([]);
   });
 

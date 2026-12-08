@@ -223,6 +223,39 @@ export const CLAIMS = [
      */
   },
 
+  {
+    id: 'privacy.no-third-party',
+    text: 'Nothing on this site loads a script, an image or a frame from anybody else, '
+      + 'so no other company is told that you read these pages.',
+    kind: 'structural',
+    /*
+     * THE ONLY NEGATIVE CLAIM ON THE SITE THAT A READER CANNOT CHECK FOR THEMSELVES —
+     * which is not quite true, and is the reason this one is worth binding rather than
+     * merely asserting. A technical reader can open the network tab; the household
+     * arranging care for a parent at four on a Friday cannot, and they are the person
+     * the sentence is for.
+     *
+     * Bound to a test rather than to a query, because the fact is about the SHAPE of the
+     * source and not about a row anywhere. `tests/noThirdParty.test.ts` in the public
+     * repository sweeps every file under `app/`, `components/` and `lib/` for a script
+     * element with a src, a fetch or beacon to an absolute URL, and an image or frame
+     * from another origin — stated as a shape rather than as a deny-list of vendors,
+     * because a deny-list is satisfied by using a vendor nobody thought to list.
+     *
+     * WHY THIS CLAIM EXISTS AT ALL, rather than the privacy notice simply saying it. The
+     * notice is a page of statements of practice, and R21's whole argument is that a
+     * statement of practice with nothing behind it is the thing that goes stale without
+     * anybody noticing. The day somebody adds a tag manager "just for the launch", this
+     * claim's test fails, the build stops, and the sentence cannot ship — which is the
+     * only mechanism that has ever kept a privacy notice true.
+     */
+    exposure: ['Bus. & Prof. Code § 22575 (CalOPPA)', 'Civ. Code § 1798.100 (CCPA)'],
+    binding: { via: 'test', testId: 'T70.no-third-party' },
+    surfaces: ['/privacy'],
+    review: 'on-change',
+    owner: 'operator',
+  },
+
   /* -------------------------------------------------------------------------------
    * statutory — a restatement of law, bound to the text it restates
    * ------------------------------------------------------------------------------- */
