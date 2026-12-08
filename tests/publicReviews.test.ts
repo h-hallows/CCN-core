@@ -85,7 +85,13 @@ describe('the structural half', () => {
   });
 });
 
-describe('the trigger', () => {
+/*
+ * THE ID IS IN THE TITLE BECAUSE A SENTENCE RESTS ON IT. The review request template
+ * (T58, `review.request-asks-about-the-registry`) is registered against this block: the
+ * request tells a household "we do not publish anything that identifies them", and this
+ * is what makes that true whatever the household writes back.
+ */
+describe('I13.reviews-name-no-provider — the trigger', () => {
   it('refuses a review that names a referred provider', async () => {
     await expect(publish(`${provider.firstName} was wonderful with my mother.`))
       .rejects.toThrow(/I13/);

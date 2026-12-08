@@ -224,6 +224,36 @@ export const CLAIMS = [
   },
 
   {
+    id: 'review.request-asks-about-the-registry',
+    text: 'Please write about us rather than about the caregiver or nurse themselves: '
+      + 'they work for you, not for us, and we publish nothing that identifies them.',
+    kind: 'structural',
+    /*
+     * THE REQUEST ITSELF IS A PUBLIC CLAIM, which is not obvious and is the reason this
+     * is registered rather than typed into a component. It is a sentence the business
+     * sends to a household about what the business does, and the sentence most review
+     * requests contain — "tell us about your caregiver" — would solicit exactly what
+     * I13 refuses to publish. A template in a component is edited by whoever is closest
+     * to the problem; a template in the register is bound.
+     *
+     * Bound to the I13 trigger rather than to a test about the wording, because the
+     * wording is not the guarantee. Migration 0051 refuses any testimonial body or
+     * attribution containing a word within one edit distance of a referred provider's
+     * first name — so a household that writes "Anthony was wonderful" anyway cannot be
+     * published, whatever the request asked for. The sentence is a courtesy to the
+     * household; the trigger is the control.
+     *
+     * The second sentence also does the § 1812.5095(b)(1) work in the household's own
+     * terms: "they work for you, not for us" is the direct-contracting relationship
+     * said to the person it is true of, at a moment they are thinking about it.
+     */
+    exposure: ['Civ. Code § 1812.5095(b)(1)', 'Civ. Code § 1812.5095(b)(6)'],
+    binding: { via: 'test', testId: 'I13.reviews-name-no-provider' },
+    surfaces: ['email:review-request'],
+    review: 'on-change',
+    owner: 'operator',
+  },
+  {
     id: 'privacy.no-third-party',
     text: 'Nothing on this site loads a script, an image or a frame from anybody else, '
       + 'so no other company is told that you read these pages.',

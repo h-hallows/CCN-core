@@ -83,3 +83,38 @@ export const testimonials = pgTable('testimonials', {
   serviceLine: text('service_line'),
   published: boolean('published').notNull().default(false),
 });
+
+/**
+ * That a review was asked for — work order 04 T58. Not a review: `testimonials` holds
+ * those, under I13's trigger.
+ *
+ * THERE IS NO INCENTIVE COLUMN AND THAT IS THE DESIGN. Paying for a review makes the
+ * registry the publisher of purchased praise about work done by people it does not
+ * employ, which is I13 read together with § 1812.5095(b). Absent rather than nullable,
+ * so adding one takes a migration and a decision.
+ *
+ * The three constraints the work order asks for are in migration 0058, not here: the
+ * recipient default and its override reason as a CHECK, and the fourteen-day gate as a
+ * trigger that also refuses a second request inside six months. A component enforces its
+ * rules while somebody is looking at it.
+ */
+export const reviewRequests = pgTable('review_requests', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  caseId: uuid('case_id').notNull().references(() => cases.id),
+  requestedAt: timestamp('requested_at', { withTimezone: true }).notNull().defaultNow(),
+  requestedBy: text('requested_by').notNull(),
+  /** `household_contact` (the adult child) or `other`, which needs a reason. */
+  recipientKind: text('recipient_kind').notNull().default('household_contact'),
+  recipientName: text('recipient_name').notNull(),
+  recipientEmail: text('recipient_email').notNull(),
+  overrideReason: text('override_reason'),
+  /** The registered claim the wording came from, so it cannot drift from the site. */
+  templateClaimId: text('template_claim_id').notNull(),
+}, (t) => [
+  index('review_requests_case_idx').on(t.caseId, t.requestedAt),
+  check('review_request_override_has_a_reason', sql`(
+    (${t.recipientKind} = 'household_contact' AND ${t.overrideReason} IS NULL)
+    OR (${t.recipientKind} = 'other'
+        AND ${t.overrideReason} IS NOT NULL AND length(btrim(${t.overrideReason})) >= 12)
+  )`),
+]);

@@ -116,11 +116,44 @@ describe('the register itself', () => {
     }
   });
 
-  it('names a route or every route for each claim', () => {
+  it('names a surface for each claim, and a surface is not only a route', () => {
+    /*
+     * A SURFACE WAS A ROUTE, AND T58 SHOWED THAT WAS TOO NARROW. The review request
+     * template is a public sentence — the business telling a household what it does,
+     * carrying the § 1812.5095(b)(1) "they work for you, not for us" statement — and it
+     * is sent in an email. It never renders on a page.
+     *
+     * The tempting fix was to leave `surfaces` empty for it, which this check already
+     * refused and was right to: a claim with no surface is a sentence nobody can find
+     * again, and finding every place a claim appears is what the field is for. So the
+     * vocabulary grew a second shape instead. `email:<name>` is a channel, and the
+     * grammar is closed, so this cannot become a free-text note field.
+     */
     for (const c of CLAIMS) {
       expect(c.surfaces.length, `${c.id} has no surface`).toBeGreaterThan(0);
       for (const s of c.surfaces) {
-        expect(s, `${c.id}: "${s}" is not a route or "*"`).toMatch(/^(\*|\/[\w\-/[\]]*)$/);
+        expect(s, `${c.id}: "${s}" is not a route, "*", or an email:<name> channel`)
+          .toMatch(/^(\*|\/[\w\-/[\]]*|email:[a-z][a-z0-9-]*)$/);
+      }
+    }
+  });
+
+  /*
+   * And a claim that only ever goes out by email must not be rendered on a page by
+   * accident. `claimsOn(path)` is what the advertising record uses to say which claims a
+   * URL carried, and a channel claim appearing there would put an email's wording into
+   * the § 1812.533(c) evidence for a web page.
+   */
+  it('keeps channel-only claims off every route', async () => {
+    const { claimsOn } = await import('../src/claims/index');
+    const channelOnly = CLAIMS.filter((c) => c.surfaces.every((s) => s.startsWith('email:')));
+    expect(channelOnly.length, 'nothing is channel-only, so this asserts nothing')
+      .toBeGreaterThan(0);
+    for (const path of ['/', '/how-it-works', '/pricing', '/privacy', '/terms']) {
+      const ids = claimsOn(path).map((c) => c.id);
+      for (const c of channelOnly) {
+        expect(ids, `${c.id} is an email template and rendered on ${path}`)
+          .not.toContain(c.id);
       }
     }
   });

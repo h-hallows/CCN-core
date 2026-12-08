@@ -82,6 +82,22 @@ export const AUDIT_ENTITIES = {
                    WHERE c.household_id = $1`,
     byProvider: null,
   },
+  /*
+   * That a household was asked for a public review — migration 0058. Audited by
+   * HOUSEHOLD and never by provider, for the same reason the re-referral request above
+   * is: a provider trail that surfaced it would be I13 defeated through the audit
+   * screen. A review request records nothing about a provider, and a path from a
+   * provider to "which of my households were asked to review the registry" is the first
+   * half of the per-provider aggregate I13 exists to prevent.
+   */
+  review_request: {
+    table: 'review_requests',
+    label: 'Review request',
+    byHousehold: `SELECT rq.id FROM review_requests rq
+                    JOIN cases c ON c.id = rq.case_id
+                   WHERE c.household_id = $1`,
+    byProvider: null,
+  },
   inquiry: {
     table: 'inquiries',
     label: 'Enquiry',

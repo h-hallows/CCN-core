@@ -33,6 +33,8 @@ export const INVARIANT_TEST_IDS = [
   'T55.matcher-cannot-read-consent',
   /** 0053 — a re-referral inside the window cannot carry a fee. */
   'T61.no-fee-in-window',
+  /** I13 / 0051 — no published review may name or near-name a referred provider. */
+  'I13.reviews-name-no-provider',
 ];
 
 /** True when this id names a test that ships with this package's suite. */

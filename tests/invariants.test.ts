@@ -703,7 +703,7 @@ describe('the one phrase the identifier rules excuse', () => {
  * record, and `audit_log`, the only account of who read what — on a screen that tells
  * the operator "nothing here is deleted, and nothing can be".
  *
- * Each table is attempted on its own. A single TRUNCATE naming all fourteen would be
+ * Each table is attempted on its own. A single TRUNCATE naming all fifteen would be
  * refused by whichever guard fired first and would pass with ten of them missing.
  */
 describe('append-only means TRUNCATE too', () => {
@@ -736,6 +736,15 @@ describe('append-only means TRUNCATE too', () => {
      * lose.
      */
     'site_events',
+    /*
+     * THE FIFTEENTH, and the only one in this list whose rows are about something the
+     * business SAID rather than something it did. `review_requests` (0058) refuses an
+     * UPDATE and a DELETE outright, with no floor at all: the whole value of the row is
+     * that it names who was asked and when, and both halves of the T58 rule — the
+     * recipient on file is the recipient it went to, and the second request in six
+     * months is not the first — fail the moment either statement is allowed.
+     */
+    'review_requests',
   ] as const;
 
   /*
