@@ -19,3 +19,4 @@ export * from './statutoryVersions';
 export * from './disclosurePosture';
 export * from './responseTime';
 export * from './testimonials';
+export * from './hours';
