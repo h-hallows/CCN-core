@@ -307,6 +307,24 @@ export const AUDIT_ENTITIES = {
     byHousehold: null,
     byProvider: null,
   },
+  /**
+   * Console access granted or withdrawn — a `users` row, and NOT the `user` entity.
+   *
+   * Both write the same table, which the vocabulary permits and which is the reason to
+   * be careful here: `user` is labelled "Portal account" and its spans resolve through
+   * `household_users` and `provider_users`, because a portal account is always about a
+   * family or a provider. Granting somebody the console is about neither. It is the one
+   * action in this system that creates another person who can read every household on
+   * it, so it is named as itself — a trail that reads "Portal account created" for that
+   * is a trail nobody would look at twice.
+   */
+  operator_account: {
+    table: 'users',
+    label: 'Console access',
+    byHousehold: null,
+    byProvider: null,
+    collection: true,
+  },
 } as const satisfies Record<string, AuditEntityDef>;
 
 export type AuditEntity = keyof typeof AUDIT_ENTITIES;
