@@ -703,7 +703,7 @@ describe('the one phrase the identifier rules excuse', () => {
  * record, and `audit_log`, the only account of who read what — on a screen that tells
  * the operator "nothing here is deleted, and nothing can be".
  *
- * Each table is attempted on its own. A single TRUNCATE naming all eleven would be
+ * Each table is attempted on its own. A single TRUNCATE naming all fourteen would be
  * refused by whichever guard fired first and would pass with ten of them missing.
  */
 describe('append-only means TRUNCATE too', () => {
@@ -723,6 +723,19 @@ describe('append-only means TRUNCATE too', () => {
      * `fee_schedules` had it.
      */
     'advertising_snapshots',
+    /*
+     * THE FOURTEENTH, on the same pattern with a shorter floor: `site_events` (0057)
+     * refuses an UPDATE outright and a DELETE only inside ninety days. The difference
+     * from the one above is the question each answers — thirteen months because the
+     * statute asks what was advertised last January, ninety days because a funnel is
+     * read against the trailing quarter and nothing longer.
+     *
+     * It is in this list for the TRUNCATE half, and the reason is sharper here than
+     * anywhere else in it: these rows are the only record of how many people started an
+     * enquiry and did not finish, which is the number a bad quarter would most like to
+     * lose.
+     */
+    'site_events',
   ] as const;
 
   /*
