@@ -22,3 +22,4 @@ export * from './events';
 export * from './reviewRequest';
 export * from './testimonials';
 export * from './hours';
+export * from './continuity';

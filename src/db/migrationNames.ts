@@ -78,4 +78,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0056_the_evidence_behind_the_advertising_register.sql',
   '0057_the_funnel_measured_without_a_third_party.sql',
   '0058_asking_for_a_review_without_asking_for_a_name.sql',
+  '0059_what_a_colleague_may_see_without_seeing_the_family.sql',
 ];

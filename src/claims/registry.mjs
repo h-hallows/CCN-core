@@ -81,7 +81,16 @@ export const CLAIMS = [
                   AND (inspected_at IS NULL OR inspected_expiry_noted IS NULL)`,
       maxRows: 0,
     },
-    surfaces: ['/', '/how-it-works', '/vetting'],
+    /*
+     * `/partner/sheet` IS A PDF, AND THAT IS THE POINT OF LISTING IT. T59 asks for a
+     * one-page handout a care manager can give a family, and a handout is the surface
+     * most likely to drift: it gets written once, mailed as an attachment, and is still
+     * in somebody's drawer two years after the page it was copied from changed. So it
+     * is not written. `lib/claimSheet.ts` in ccn-external assembles it from claim ids
+     * and refuses any id this register does not permit on that surface, which makes the
+     * document a rendering of the register rather than a copy of it.
+     */
+    surfaces: ['/', '/how-it-works', '/vetting', '/partner/sheet'],
     review: 'monthly',
     owner: 'operator',
   },
@@ -164,7 +173,7 @@ export const CLAIMS = [
      */
     exposure: ['Civ. Code § 1812.530'],
     binding: { via: 'test', testId: 'I6.no-provider-charge' },
-    surfaces: ['/for-providers'],
+    surfaces: ['/for-providers', '/partner/sheet'],
     review: 'on-change',
     owner: 'counsel',
   },
@@ -187,7 +196,7 @@ export const CLAIMS = [
      */
     exposure: ['Civ. Code § 1812.533(b)(1)', 'Civ. Code § 1812.5095(b)(9)'],
     binding: { via: 'test', testId: 'T61.no-fee-in-window' },
-    surfaces: ['/how-it-works', '/terms'],
+    surfaces: ['/how-it-works', '/terms', '/refer', '/partner/sheet'],
     review: 'on-change',
     owner: 'counsel',
   },
