@@ -84,4 +84,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0062_a_record_that_can_be_restated_is_not_a_record.sql',
   '0063_the_audit_trail_had_no_usable_index.sql',
   '0064_i12_holds_after_the_bench_is_published.sql',
+  '0065_indexes_the_comments_already_assumed.sql',
 ];

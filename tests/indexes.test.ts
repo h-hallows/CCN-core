@@ -156,3 +156,68 @@ describe('the audit trail can be served by an index', () => {
     expect(names).toContain('audit_log_entity_id_idx');
   });
 });
+
+/**
+ * The access paths the code's own comments assert. 0065.
+ *
+ * Each of these is an index a comment claims exists. That is why they are worth a test
+ * of their own: a file saying "this lets the planner use the index instead of calling a
+ * SECURITY DEFINER function once per row" is read as a settled question, so the index
+ * being absent is worse than an index nobody wrote about — the next reader stops looking.
+ *
+ * Asserted from `pg_indexes` rather than from a plan, for the reason the sibling block
+ * above gives: a plan on an empty PGlite picks a sequential scan whatever exists, so a
+ * plan test here would be a test of the fixture's size.
+ */
+describe('the partial indexes 0065 adds', () => {
+  async function indexdef(name: string): Promise<string | null> {
+    const [row] = await db.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND indexname = $1`, [name]);
+    return row?.indexdef ?? null;
+  }
+
+  it('finds the writes in the audit log without walking the reads', async () => {
+    /*
+     * `action <> 'read'` is a negated predicate `audit_log_at_idx (at DESC)` cannot
+     * satisfy, and the ratio gets worse over time: one page view writes several read
+     * rows, so entries walked per result row grows while the result set stays at 200.
+     */
+    const def = await indexdef('audit_log_writes_idx');
+    expect(def, 'audit_log has no index over its writes').toBeTruthy();
+    expect(def!, 'the partial predicate is not the query\'s')
+      .toMatch(/WHERE \(action <> 'read'/);
+    expect(def!, 'the order does not serve ORDER BY at DESC, id')
+      .toMatch(/\(at DESC, id\)/);
+  });
+
+  it('seeks the documents a subject may see, on all three id paths', async () => {
+    for (const [name, column] of [
+      ['documents_household_visible_idx', 'household_id'],
+      ['documents_case_visible_idx', 'case_id'],
+      ['documents_provider_visible_idx', 'provider_id'],
+    ] as const) {
+      const def = await indexdef(name);
+      expect(def, `${name} is missing`).toBeTruthy();
+      // Id first, because that is the seek; uploaded_at DESC second for the ORDER BY.
+      expect(def!, `${name} does not lead with ${column}`)
+        .toContain(`(${column}, uploaded_at DESC)`);
+      // Partial on both predicates the query and the policy state, so the index holds
+      // only rows that can ever be returned.
+      expect(def!, `${name} is not partial on visibility`)
+        .toMatch(/WHERE \(visible_to_subject AND \(redacted_at IS NULL\)\)/);
+    }
+  });
+
+  it('keeps the 0015 indexes, which answer a different question', async () => {
+    /*
+     * Not redundant. The console reads documents WITHOUT filtering on visibility —
+     * it sees redacted rows and internal credential paper precisely because it is the
+     * console — so it needs the non-partial ones. Asserted so neither set is tidied away
+     * on the grounds that the other exists.
+     */
+    for (const name of ['documents_provider', 'documents_household', 'documents_case']) {
+      expect(await indexdef(name), `${name} was dropped`).toBeTruthy();
+    }
+  });
+});
