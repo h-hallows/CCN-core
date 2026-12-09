@@ -113,3 +113,46 @@ describe('foreign keys are indexed on the referencing side', () => {
     }
   });
 });
+
+/**
+ * An index whose leading column the query does not constrain cannot serve that query.
+ *
+ * `audit_log_entity_idx` is `(entity, entity_id, at DESC)` and the audit trail joins on
+ * `entity_id` alone — deliberately, because `actualEntity` and `mislabelled` exist to
+ * find rows whose stored `entity` is WRONG, so constraining it would hide what the screen
+ * is for. Postgres cannot skip-scan, so the § 3.8 screen was a sequential scan of the one
+ * table that grows with every console READ.
+ *
+ * Asserted against the catalogue rather than by reading a plan, because a plan on an
+ * empty PGlite picks a sequential scan whatever indexes exist — so a plan test here
+ * would be a test of the fixture's size.
+ */
+describe('the audit trail can be served by an index', () => {
+  it('has one whose leading column is the one the join constrains', async () => {
+    const [idx] = await db.query<{ indexdef: string }>(
+      `SELECT indexdef FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'audit_log'
+          AND indexname = 'audit_log_entity_id_idx'`);
+    expect(idx, 'audit_log has no index led by entity_id').toBeDefined();
+    expect(idx!.indexdef, 'entity_id is not the leading column')
+      .toMatch(/\(entity_id,\s*at DESC\)/);
+    // Partial: a view entity carries entity_id IS NULL and can never match the join,
+    // and those rows are a large fraction of this table.
+    expect(idx!.indexdef).toMatch(/WHERE \(entity_id IS NOT NULL\)/);
+  });
+
+  it('keeps the older one, which serves a predicate this does not', async () => {
+    /*
+     * Not redundant, and this assertion is here so nobody "tidies" one away.
+     * `integrity()` queries `entity = $1 AND entity_id IS NOT NULL`, which is exactly
+     * `audit_log_entity_idx`'s prefix. Two predicates, two indexes.
+     */
+    const rows = await db.query<{ indexname: string }>(
+      `SELECT indexname FROM pg_indexes
+        WHERE schemaname = current_schema() AND tablename = 'audit_log'
+        ORDER BY indexname`);
+    const names = rows.map((r) => r.indexname);
+    expect(names).toContain('audit_log_entity_idx');
+    expect(names).toContain('audit_log_entity_id_idx');
+  });
+});

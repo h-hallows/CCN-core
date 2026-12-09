@@ -82,4 +82,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0060_a_second_person_who_can_read_every_household.sql',
   '0061_a_privilege_is_the_first_control.sql',
   '0062_a_record_that_can_be_restated_is_not_a_record.sql',
+  '0063_the_audit_trail_had_no_usable_index.sql',
 ];
