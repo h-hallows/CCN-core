@@ -745,6 +745,27 @@ describe('append-only means TRUNCATE too', () => {
      * months is not the first — fail the moment either statement is allowed.
      */
     'review_requests',
+    /*
+     * THE SIXTEENTH AND SEVENTEENTH, added by 0062, and the structural reason they were
+     * missing is worth more than either table.
+     *
+     * The pairing this test asserts is CONDITIONAL: a table whose DELETE is refused must
+     * refuse TRUNCATE. It says nothing about which tables ought to refuse DELETE in the
+     * first place — so a record table with no guard at all is invisible to the strictest
+     * sweep in this repository, and both of these sat in that blind spot.
+     *
+     * `fee_schedule_deliveries` is the § 1812.527 evidence: which version of the fee
+     * schedule reached a nurse, and whether it was before their interview. 0014 found
+     * exactly this problem, wrote it down, and armed the guard on `fee_schedules`
+     * instead — leaving the row that attests to the delivery freely editable, so one
+     * UPDATE turned a red row on the compliance screen compliant.
+     *
+     * `service_failures` is the denominator of the § 8 capacity measure. A missed shift
+     * is a fact about a day, and moving `on_date` moves the figure the whole thesis of
+     * the tool is measured by.
+     */
+    'fee_schedule_deliveries',
+    'service_failures',
   ] as const;
 
   /*

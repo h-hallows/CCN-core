@@ -35,6 +35,22 @@ export const INVARIANT_TEST_IDS = [
   'T61.no-fee-in-window',
   /** I13 / 0051 — no published review may name or near-name a referred provider. */
   'I13.reviews-name-no-provider',
+  /*
+   * § 1812.531 — no column anywhere could hold a payment for a referral, in either
+   * direction. The test behind this is the strongest construction in the schema and was
+   * bound to nothing: a two-list sweep of 22 money words against 6 parties in 11 shapes,
+   * with four planted columns proving it catches them and two lawful ones proving it
+   * does not over-reach. Three pages said "there is nowhere in our records to put one"
+   * and none of them was registered.
+   */
+  'I6.no-referral-payment',
+  /*
+   * I12 / 0030 — a BEFORE INSERT OR UPDATE trigger on `published_shortlist_items` that
+   * refuses a deleted, inactive, blocked or lapsed provider. `/vetting` says "there is
+   * no override for that — not for a favourite, not for an urgent discharge", which is
+   * the sentence on that page a reader would most want held to a mechanism.
+   */
+  'I12.ineligible-cannot-reach-a-bench',
 ];
 
 /** True when this id names a test that ships with this package's suite. */

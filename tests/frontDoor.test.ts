@@ -419,7 +419,7 @@ describe('row level security covers the new tables too', () => {
  * Each of these inserts straight into the table. That is the point: the refusal has to
  * hold where the application is not.
  */
-describe('I12 — an ineligible provider cannot reach a bench', () => {
+describe('I12.ineligible-cannot-reach-a-bench — an ineligible provider cannot reach a bench', () => {
   let listId: string;
   let position = 10;
 

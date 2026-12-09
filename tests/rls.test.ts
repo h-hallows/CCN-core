@@ -535,16 +535,36 @@ describe('W7 — what the client portal may read', () => {
     expect(rows).toEqual([]);
   });
 
-  it('feedback cannot be revised afterwards, by anyone with a policy', async () => {
-    // A statement that can be rewritten later is a weaker record of what was said. No
-    // UPDATE policy exists for any role but the operator, and none for DELETE at all.
-    await asClaims(db, household(), async (tx) => {
-      const rows = await tx.query(
-        `UPDATE referral_feedback SET notes = 'rewritten' WHERE id = $1 RETURNING id`,
-        [feedbackId]);
-      expect(rows).toEqual([]);
+  it('feedback cannot be revised afterwards, and the privilege is the first refusal',
+    async () => {
+      /*
+       * A statement that can be rewritten later is a weaker record of what was said.
+       * There are now TWO layers here and this asserts the outer one: migration 0061
+       * revoked UPDATE on `referral_feedback` from `ccn_app`, so the statement is
+       * refused before any policy or trigger is consulted.
+       *
+       * It used to assert `rows` was empty — the policy matching no row — which was
+       * true and was the only layer. The refusal moving outward is the improvement, and
+       * it changes the error, so the assertion has to change with it.
+       */
+      await asClaims(db, household(), async (tx) => {
+        await expect(tx.query(
+          `UPDATE referral_feedback SET notes = 'rewritten' WHERE id = $1 RETURNING id`,
+          [feedbackId])).rejects.toThrow(/permission denied/i);
+      });
     });
-  });
+
+  it('and the trigger still refuses it where the privilege is not the obstacle',
+    async () => {
+      /*
+       * The inner layer, asserted separately so that restoring the grant — which is the
+       * mistake 0061 corrects — would not leave the record unprotected and the suite
+       * green. The owner holds every privilege, so what refuses this is the guard.
+       */
+      await expectRejection(() => db.query(
+        `UPDATE referral_feedback SET notes = 'rewritten' WHERE id = $1`, [feedbackId]),
+        /what was said at the time and cannot be/i);
+    });
 
   it('I7 holds: the use restriction is still the only value the check allows', async () => {
     // A CHECK constraint, which is what the test's own name says ("the check allows").
@@ -2041,11 +2061,32 @@ describe('cases.household_profile', () => {
      * silently re-open this column — the revoke is the only thing holding it, and it is
      * one line in one migration against a pattern the schema uses everywhere.
      */
-    const [grant] = await db.query<{ n: string }>(
-      `SELECT count(*)::text AS n FROM information_schema.column_privileges
-        WHERE grantee = 'ccn_app' AND table_name = 'cases'
-          AND column_name = 'household_profile' AND privilege_type = 'SELECT'`);
-    expect(grant!.n, 'ccn_app has SELECT on cases.household_profile again').toBe('0');
+    /*
+     * A SWEEP OVER GRANTEES, AND THAT IS THE FINDING RATHER THAN A REFINEMENT. This
+     * assertion read `grantee = 'ccn_app'` and passed for three weeks while the column
+     * was readable, because 0052:96 re-opened it with `GRANT SELECT ON TABLE cases TO
+     * ccn_match` — a table-wide grant to a DIFFERENT role. 0034's closing comment
+     * predicted the accident exactly ("a later migration that re-runs a table-wide
+     * grant on `cases` silently re-opens this... `tests/rls.test.ts` fails if it
+     * happens") and the test it was pointing at could only see one role.
+     *
+     * So the rule is about the column, not about a role: nobody holds SELECT on it
+     * except the console, which is the audited everything-role, and the owner, which
+     * holds every privilege by being the owner and is why `household_profile_for` is
+     * SECURITY DEFINER in the first place.
+     */
+    const PERMITTED = ['ccn_console'];
+    const holders = await db.query<{ grantee: string }>(
+      `SELECT DISTINCT grantee FROM information_schema.column_privileges
+        WHERE table_name = 'cases' AND column_name = 'household_profile'
+          AND privilege_type = 'SELECT' AND grantee <> current_user
+        ORDER BY grantee`);
+    expect(
+      holders.map((r) => r.grantee).filter((g) => !PERMITTED.includes(g)),
+      'a role holds SELECT on cases.household_profile. That column is the gate code, '
+      + 'which entrance to use, when somebody wakes and what not to talk about. '
+      + '`household_profile_for(case_id)` is the only path to it.',
+    ).toEqual([]);
 
     // And the revoke did not take more than it meant to. `REVOKE SELECT ON cases` is
     // what makes the column revoke stick, and the GRANT that follows it has to put

@@ -249,22 +249,94 @@ describe('the role itself', () => {
 });
 
 describe('what it may touch', () => {
-  it('can read and write every table, so no screen breaks on a missing grant', async () => {
+  /**
+   * Which tables refuse every UPDATE outright, read out of the trigger catalogue.
+   *
+   * A BEFORE UPDATE row trigger whose function never returns a row cannot be satisfied:
+   * the statement is refused whatever it sets. That is a different thing from a guard
+   * which permits an update to some columns — `referral_guard` on the outcome fields,
+   * `documents_guard` on redaction, `consents` on revocation — and the two must not be
+   * confused, because revoking UPDATE on the second kind breaks a screen.
+   */
+  async function refusesEveryUpdate(): Promise<string[]> {
+    const rows = await db.query<{ relname: string }>(
+      `SELECT DISTINCT c.relname
+         FROM pg_trigger tg
+         JOIN pg_class c ON c.oid = tg.tgrelid
+         JOIN pg_proc fn ON fn.oid = tg.tgfoid
+         JOIN pg_namespace ns ON ns.oid = c.relnamespace
+        WHERE ns.nspname = 'public' AND NOT tg.tgisinternal
+          AND (tg.tgtype & 16) <> 0 AND (tg.tgtype & 2) <> 0
+          AND fn.prosrc !~ 'RETURN (NEW|OLD)'
+        ORDER BY 1`);
+    return rows.map((r) => r.relname);
+  }
+
+  it('can read and insert into every table, so no screen breaks on a missing grant', async () => {
     // Migration 0040 grants ON ALL TABLES and deliberately sets NO default privileges
     // for tables, so a table added later is granted on purpose or not at all. This is
     // the "not at all" alarm: it names the table rather than leaving the console unable
     // to read a screen nobody has opened yet.
     const missing: string[] = [];
     for (const t of await tables()) {
-      const [p] = await db.query<{ s: boolean; i: boolean; u: boolean }>(
+      const [p] = await db.query<{ s: boolean; i: boolean }>(
         `SELECT has_table_privilege('ccn_console', $1, 'SELECT') AS s,
-                has_table_privilege('ccn_console', $1, 'INSERT') AS i,
-                has_table_privilege('ccn_console', $1, 'UPDATE') AS u`, [t]);
-      if (!p!.s || !p!.i || !p!.u) missing.push(t);
+                has_table_privilege('ccn_console', $1, 'INSERT') AS i`, [t]);
+      if (!p!.s || !p!.i) missing.push(t);
     }
     expect(missing, 'these tables are not granted to ccn_console. A table added after '
       + 'migration 0040 needs its grant written down — 0040 says why there are no '
       + 'default privileges for tables.').toEqual([]);
+  });
+
+  it('holds UPDATE on no table whose trigger refuses every UPDATE', async () => {
+    /*
+     * THIS TEST USED TO ASSERT THE OPPOSITE, and that is the finding rather than a
+     * detail. It required `UPDATE` on every table "so no screen breaks on a missing
+     * grant" — which held the privilege open on `audit_log`, the record that answers
+     * who read a household, and on seven others that refuse every UPDATE by trigger.
+     *
+     * 0040 had already written the principle down one line below the grant that broke
+     * it: "a trigger is a second opinion: without the GRANT the statement is refused
+     * before any trigger is consulted." It applied that to DELETE, which is granted on
+     * `sessions` alone, and not to UPDATE. So eight tables had one layer where DELETE
+     * had two, and the test that should have caught it was asserting the surplus.
+     *
+     * Derived from the catalogue in both directions, so a new append-only table that
+     * picks up a blanket grant fails here rather than being remembered.
+     */
+    const appendOnly = await refusesEveryUpdate();
+    expect(appendOnly.length, 'no table refuses every UPDATE, so this asserts nothing')
+      .toBeGreaterThan(4);
+
+    const surplus: string[] = [];
+    for (const t of appendOnly) {
+      for (const role of ['ccn_console', 'ccn_app']) {
+        const [p] = await db.query<{ u: boolean }>(
+          `SELECT has_table_privilege($2, $1, 'UPDATE') AS u`, [t, role]);
+        if (p!.u) surplus.push(`${role} -> ${t}`);
+      }
+    }
+    expect(surplus, 'a privilege that exists for no caller. The trigger would refuse '
+      + 'the statement, but the grant means the statement reaches the trigger — and on '
+      + 'the compliance record, the first control should be the privilege.').toEqual([]);
+  });
+
+  it('keeps UPDATE wherever a guard permits one, so a screen still works', async () => {
+    /*
+     * The other half, and the reason the test above reads the trigger body rather than
+     * a list of table names. Revoking UPDATE on a table whose guard allows some columns
+     * would break the screen that writes them, silently, at the grant layer where no
+     * trigger message explains it.
+     */
+    const guarded = ['referrals', 'disclosures', 'documents', 'fee_schedules', 'consents',
+      'advertising_log', 'providers', 'cases'];
+    for (const t of guarded) {
+      const [p] = await db.query<{ u: boolean }>(
+        `SELECT has_table_privilege('ccn_console', $1, 'UPDATE') AS u`, [t]);
+      expect(p!.u, `${t} permits an update on some columns and the console cannot make `
+        + 'one').toBe(true);
+    }
   });
 
   it('may delete from sessions and from nothing else', async () => {

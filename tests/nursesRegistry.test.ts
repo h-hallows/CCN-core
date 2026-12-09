@@ -421,7 +421,7 @@ const moneyColumnQuery = `
      )`;
 
 describe('§§ 1812.530 and 1812.531 — nobody is paid for a referral', () => {
-  it('no column anywhere could hold a provider-side fee or a split', async () => {
+  it('I6.no-referral-payment: no column anywhere could hold a provider-side fee or a split', async () => {
     const rows = await db.query<{ table_name: string; column_name: string }>(moneyColumnQuery);
     expect(rows.map((r) => `${r.table_name}.${r.column_name}`),
       'a column that could hold compensation to a nurse, a physician, a surgeon, a '

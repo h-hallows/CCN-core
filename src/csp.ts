@@ -155,6 +155,33 @@ export const PER_REQUEST_PREFIXES = [
   '/today', '/intake', '/roster', '/applications', '/cases', '/match', '/requests',
   '/submissions', '/partners', '/compliance', '/measure', '/register', '/rates',
   '/advertising', '/audit', '/people',
+  /*
+   * THREE MARKETING ROUTES THAT ARE NOT PRERENDERED, and they are the three that take
+   * health details. Each declares `dynamic = 'force-dynamic'`:
+   *
+   *   /enquire  the enquiry form — care type, urgency, pattern, and a free-text note
+   *             about somebody's parent
+   *   /refer    the partner referral form — client initials and a consent confirmation,
+   *             and it reads the partner session
+   *   /care     the service index, and the parent of /care/[service]/[area]
+   *
+   * They were absent from this list, so `rendersPerRequest()` returned false, the
+   * middleware passed `nonce: null`, and they received `script-src 'self'
+   * 'unsafe-inline'` instead of `'nonce-…' 'strict-dynamic'` — the weak policy, on the
+   * highest-value public surface in the application.
+   *
+   * The comment forty lines above this one cites `/enquire` as its own worked example of
+   * a page that DOES get the nonce. The documentation and the behaviour disagreed, which
+   * is how it stayed invisible: a reader checking whether the enquiry form is covered
+   * finds a confident answer in the right file, and the answer was wrong.
+   *
+   * So the rule `CCN-external: tests/csp.test.ts` asserts is no longer "every
+   * non-marketing route group appears here" — that rule is what made these three
+   * invisible. It is now: every route declaring `force-dynamic` or a `revalidate`
+   * satisfies `rendersPerRequest()`, derived from the files on disk, so the next dynamic
+   * page inherits the strict policy instead of the weak one.
+   */
+  '/enquire', '/refer', '/care',
 ] as const;
 
 /**

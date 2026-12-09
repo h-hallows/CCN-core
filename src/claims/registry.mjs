@@ -41,7 +41,17 @@
  * present tense. Written as SQL because the binding is SQL, and `now()` as an INSTANT
  * rather than a calendar date, which is the one form `src/testing/sqlClock.ts` permits.
  */
-const RECENT = "now() - interval '90 days'";
+/*
+ * REMOVED, AND THE REMOVAL IS THE POINT. `RECENT` was declared here with nine lines
+ * explaining that it is "the one place the recency of a practice claim is decided", and
+ * `grep -rn RECENT src/` returned only its own declaration. It bound nothing.
+ *
+ * A constant that is documented as a control and referenced nowhere is worse than no
+ * constant: a reader checking whether the recency of these claims is decided anywhere
+ * finds a confident answer, and the answer is false. The recency question is now
+ * answered where it belongs, in the predicate of the claim it applies to, which says
+ * why it needs no interval.
+ */
 
 export const CLAIMS = [
   /* -------------------------------------------------------------------------------
@@ -76,9 +86,39 @@ export const CLAIMS = [
        * that predate it are exactly what this counts. The two are the same fact, which is
        * the point — the marketing sentence and the statutory duty cannot come apart.
        */
-      predicate: `deleted_at IS NULL
-                  AND type IN ('rn_license', 'lvn_license')
-                  AND (inspected_at IS NULL OR inspected_expiry_noted IS NULL)`,
+      /*
+       * WIDENED TWICE, BECAUSE THE PREDICATE PROVED LESS THAN THE SENTENCE SAYS.
+       *
+       * It counted `rn_license` and `lvn_license` only. The sentence says "licence or
+       * certification", and `required_credentials()` makes `cna_cert`, `hca_registry`,
+       * `tb_clearance`, `cpr_bls` and `live_scan` required for the other provider types
+       * — so a CNA certification on file with no inspection was not a counterexample to
+       * a claim that `/vetting` and `/` both assert covers it. Now the test is "required
+       * for this provider", read from the same function the bench trigger reads, so the
+       * claim and the eligibility rule cannot come apart.
+       *
+       * And it never tested `inspected_by`, which the sentence names in as many words:
+       * "record who checked it". The column exists and is nullable.
+       *
+       * NO RECENCY CLAUSE, and that is now a decision rather than an omission. A
+       * `RECENT` constant was declared above with nine lines about the recency of a
+       * practice claim and referenced nowhere. Per-credential re-inspection on a cycle
+       * is a commitment nobody has made, and binding the sentence to one would make it
+       * go dark for a reason the sentence does not claim. What makes "we inspect" live
+       * in the present tense is that this predicate counts EVERY required credential on
+       * file: a registry that stops inspecting accumulates counterexamples from the next
+       * nurse onward, and the claim goes dark on its own.
+       */
+      predicate: `credentials.deleted_at IS NULL
+                  AND (credentials.inspected_at IS NULL
+                       OR credentials.inspected_expiry_noted IS NULL
+                       OR credentials.inspected_by IS NULL)
+                  AND EXISTS (
+                    SELECT 1 FROM providers p
+                     WHERE p.id = credentials.provider_id
+                       AND p.deleted_at IS NULL
+                       AND credentials.type = ANY (
+                         required_credentials(p.type, p.transports)))`,
       maxRows: 0,
     },
     /*
@@ -90,7 +130,7 @@ export const CLAIMS = [
      * and refuses any id this register does not permit on that surface, which makes the
      * document a rendering of the register rather than a copy of it.
      */
-    surfaces: ['/', '/how-it-works', '/vetting', '/partner/sheet'],
+    surfaces: ['/', '/how-it-works', '/vetting', '/partner/sheet', '/partner/standing'],
     review: 'monthly',
     owner: 'operator',
   },
@@ -152,10 +192,106 @@ export const CLAIMS = [
       + 'pay that person directly.',
     kind: 'structural',
     exposure: ['Civ. Code § 1812.5095(b)', 'Unemp. Ins. Code § 687.2'],
-    binding: { via: 'test', testId: 'I5.rates-provider-set' },
+    /*
+     * RE-BOUND, because the old binding substantiated the least of its own text and this
+     * is the most widely rendered claim on the platform — `surfaces: ['*']`, plus section
+     * 2 of the T59 handout, "Who you are hiring".
+     *
+     * It was bound to `I5.rates-provider-set`, which asserts that `providers.rate_hourly`
+     * has no column default and that no column is named like a suggested or capped rate.
+     * True, and about the RATE. The sentence here is about who contracts and who pays,
+     * and the old binding said nothing whatever about either.
+     *
+     * The database answers it directly: `cases.fee_charged_to` carries
+     * `CHECK (fee_charged_to = 'household')` from 0004, which is I6. A row charging the
+     * fee to anybody else is the counterexample to "you contract and pay that person
+     * directly", and there cannot be one.
+     *
+     * `I5.rates-provider-set` now binds `model.rate-not-set-by-us` below, where it
+     * proves the whole sentence and nothing less.
+     */
+    binding: {
+      via: 'records',
+      table: 'cases',
+      predicate: `deleted_at IS NULL AND fee_charged_to <> 'household'`,
+      maxRows: 0,
+    },
     surfaces: ['*'],
     review: 'on-change',
     owner: 'counsel',
+  },
+  {
+    /*
+     * THE SINGLE HIGHEST-VALUE REGISTRATION AVAILABLE when this was written: six
+     * renderings of this sentence across the site and the portals, an existing test that
+     * proves exactly it, and no register entry at all.
+     *
+     * `model.direct-contracting` says the household contracts and pays directly. It says
+     * nothing about the registry not setting the price, which is the § 1812.5095(b)(3)
+     * and § 687.2(c) factor and the thing a nurse and a family each care about from
+     * opposite directions. The sentence was on /pricing, /for-providers, /how-it-works,
+     * /pro/rate, /portal/provider/[id] and /terms, as six independently typed
+     * paragraphs.
+     */
+    id: 'model.rate-not-set-by-us',
+    text: 'We do not set, suggest or cap what anybody charges. The rate is the '
+      + 'provider\u2019s own and stays negotiable between you and them.',
+    kind: 'structural',
+    exposure: ['Civ. Code § 1812.5095(b)(3)', 'Unemp. Ins. Code § 687.2(c)'],
+    binding: { via: 'test', testId: 'I5.rates-provider-set' },
+    surfaces: ['/pricing', '/for-providers', '/how-it-works', '/pro/rate',
+      '/portal/provider', '/terms', '/partner/sheet', '/partner/standing'],
+    review: 'on-change',
+    owner: 'counsel',
+  },
+  {
+    /*
+     * § 1812.531. Three pages assert this and each of them asserts a SCHEMA fact —
+     * "there is no field in our system that could hold one", "there is nowhere in our
+     * records to put one" — which is a stronger thing to say than a policy, and was
+     * bound to nothing.
+     *
+     * The construction behind it is the best in the repository: a two-list sweep over
+     * 22 money words against 6 parties in 11 shapes, with four planted columns proving
+     * it catches `partner_payment_cents`, `physician_fee_cents`, `finders_bonus_cents`
+     * and `honorarium_cents`, and two lawful ones proving it spares `physician_name` and
+     * `fee_pct`. It needed a name, which it now has.
+     */
+    id: 'model.no-referral-payment',
+    text: 'There is no payment of any kind for a referral, in either direction. Not to '
+      + 'a care manager, a physician, a hospital or a discharge planner, and not from '
+      + 'them to us — there is nowhere in our records to put one.',
+    kind: 'structural',
+    exposure: ['Civ. Code § 1812.531'],
+    binding: { via: 'test', testId: 'I6.no-referral-payment' },
+    surfaces: ['/refer', '/for-partners', '/partner', '/partner/sheet',
+      '/partner/standing'],
+    review: 'on-change',
+    owner: 'counsel',
+  },
+  {
+    /*
+     * The sentence on `/vetting` a reader would most want held to a mechanism, and it
+     * has one: migration 0030 is a trigger on `published_shortlist_items` that refuses a
+     * deleted, inactive, blocked or lapsed provider, with `required_credentials()`
+     * mirrored against `REQUIRED` in src/domain/credentials.ts and a test that fails if
+     * the two disagree.
+     *
+     * "THERE IS NO OVERRIDE" IS THE PART THAT NEEDED THE BINDING. A universal with no
+     * exception is the strongest form of claim and the easiest to break quietly — one
+     * urgent discharge, one favourite. A trigger cannot be persuaded.
+     */
+    id: 'screening.lapsed-excluded',
+    text: 'Every expiry is tracked, and anyone whose required credential has lapsed is '
+      + 'excluded from every short list until it is current again. There is no override '
+      + 'for that.',
+    kind: 'structural',
+    exposure: ['Civ. Code § 1812.528', 'Civ. Code § 1812.533(b)(1)'],
+    binding: { via: 'test', testId: 'I12.ineligible-cannot-reach-a-bench' },
+    surfaces: ['/vetting', '/how-it-works', '/pro', '/partner/sheet',
+      '/partner/standing'],
+    review: 'on-change',
+    owner: 'operator',
   },
   {
     id: 'model.no-direction',
@@ -182,7 +318,7 @@ export const CLAIMS = [
      */
     exposure: ['Civ. Code § 1812.530'],
     binding: { via: 'test', testId: 'I6.no-provider-charge' },
-    surfaces: ['/for-providers', '/partner/sheet'],
+    surfaces: ['/for-providers', '/partner/sheet', '/partner/standing'],
     review: 'on-change',
     owner: 'counsel',
   },
@@ -205,7 +341,7 @@ export const CLAIMS = [
      */
     exposure: ['Civ. Code § 1812.533(b)(1)', 'Civ. Code § 1812.5095(b)(9)'],
     binding: { via: 'test', testId: 'T61.no-fee-in-window' },
-    surfaces: ['/how-it-works', '/terms', '/refer', '/partner/sheet'],
+    surfaces: ['/how-it-works', '/terms', '/refer', '/partner/sheet', '/partner/standing'],
     review: 'on-change',
     owner: 'counsel',
   },
@@ -223,7 +359,7 @@ export const CLAIMS = [
      */
     exposure: ['Civ. Code § 1812.5095(b)', 'Civ. Code § 1812.530'],
     binding: { via: 'test', testId: 'T55.matcher-cannot-read-consent' },
-    surfaces: ['/for-providers'],
+    surfaces: ['/for-providers', '/partner/standing'],
     review: 'on-change',
     owner: 'counsel',
     /*
@@ -267,6 +403,14 @@ export const CLAIMS = [
      */
     exposure: ['Civ. Code § 1812.5095(b)(1)', 'Civ. Code § 1812.5095(b)(6)'],
     binding: { via: 'test', testId: 'I13.reviews-name-no-provider' },
+    /*
+     * CHANNEL-ONLY, AND DELIBERATELY NOT ON `/partner/standing`. That page prints the
+     * register to a care manager, and for a while it printed this sentence among the
+     * rest — a sentence addressed to a household about its own caregiver ("they work for
+     * you, not for us"), shown to a professional who is not the household and has no
+     * caregiver. The register's `surfaces` list is not only about whether a claim is
+     * substantiated; it is about whether the sentence means what it says where it lands.
+     */
     surfaces: ['email:review-request'],
     review: 'on-change',
     owner: 'operator',
@@ -299,7 +443,7 @@ export const CLAIMS = [
      */
     exposure: ['Bus. & Prof. Code § 22575 (CalOPPA)', 'Civ. Code § 1798.100 (CCPA)'],
     binding: { via: 'test', testId: 'T70.no-third-party' },
-    surfaces: ['/privacy'],
+    surfaces: ['/privacy', '/partner/standing'],
     review: 'on-change',
     owner: 'operator',
   },
