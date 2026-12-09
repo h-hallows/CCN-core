@@ -256,10 +256,25 @@ CREATE TRIGGER trg_fee_schedule_deliveries_no_truncate
 -- a day, and it is the denominator of the § 8 capacity measure ("active cases held
 -- concurrently without a service failure"). Editing `on_date` or `kind` moves that
 -- figure with no trace.
+--
+-- ITS OWN MESSAGE, not a reuse of the one above. The first draft of this migration
+-- pointed both triggers at `assert_delivery_is_a_record()`, so an operator editing a
+-- missed shift was told about fee schedules and § 1812.527. A refusal that names the
+-- wrong record is worse than a terse one: it sends the reader to the wrong screen.
+CREATE OR REPLACE FUNCTION assert_service_failure_is_a_record() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION
+    'A service failure is a fact about a day — a missed shift, an unanswered discharge '
+    'call. It is not edited and not removed, because it is the denominator of the '
+    'capacity measure: moving a date moves the figure the whole tool is judged by. '
+    'Record the correction as its own row.';
+END $$;
+
 DROP TRIGGER IF EXISTS trg_service_failure_is_a_record ON service_failures;
 CREATE TRIGGER trg_service_failure_is_a_record
   BEFORE UPDATE OR DELETE ON service_failures
-  FOR EACH ROW EXECUTE FUNCTION assert_delivery_is_a_record();
+  FOR EACH ROW EXECUTE FUNCTION assert_service_failure_is_a_record();
 
 DROP TRIGGER IF EXISTS trg_service_failures_no_truncate ON service_failures;
 CREATE TRIGGER trg_service_failures_no_truncate

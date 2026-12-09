@@ -272,6 +272,27 @@ describe('the § 1812.527 evidence is a record, so it is not edited', () => {
     ).rejects.toThrow(/not edited and not removed/);
   });
 
+  it('refuses an edit to a service failure, in its own words', async () => {
+    /*
+     * ITS OWN WORDS, and the first draft of 0062 got this wrong: both triggers pointed
+     * at `assert_delivery_is_a_record()`, so an operator editing a missed shift was told
+     * about fee schedules and § 1812.527. A refusal that names the wrong record sends
+     * the reader to the wrong screen, which is worse than a terse one.
+     */
+    const [kase] = await db.query<{ id: string }>(
+      `SELECT id FROM cases WHERE deleted_at IS NULL LIMIT 1`);
+    await db.query(
+      `INSERT INTO service_failures (case_id, kind, on_date, note)
+       VALUES ($1, 'missed_shift', (now() AT TIME ZONE 'America/Los_Angeles')::date,
+               'T62 fixture')`, [kase!.id]);
+    await expect(db.query(
+      `UPDATE service_failures SET on_date = '2024-01-15' WHERE case_id = $1`,
+      [kase!.id])).rejects.toThrow(/denominator of the capacity measure/);
+    await expect(db.query(
+      `DELETE FROM service_failures WHERE case_id = $1`, [kase!.id]),
+    ).rejects.toThrow(/fact about a day/);
+  });
+
   it('and neither application role holds the privilege to try', async () => {
     for (const table of ['fee_schedule_deliveries', 'service_failures']) {
       for (const role of ['ccn_app', 'ccn_console']) {
