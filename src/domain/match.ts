@@ -4,7 +4,7 @@
  * The § 4.4 soft score is deliberately NOT implemented — see /DEFERRED.md. The spec's
  * own instruction: those weights are invented, there is no placement-outcome data to
  * calibrate them against, and a confident-looking ranking that disagrees with the
- * operator's judgment on day one is the fastest way to lose her trust in the tool.
+ * operator's judgment on day one is the fastest way to lose their trust in the tool.
  *
  * What ships instead is the valuable half: hard filters that enforce eligibility and
  * stop a lapsed credential reaching a household, plus the raw observed signals as
