@@ -341,7 +341,21 @@ export const CLAIMS = [
      */
     exposure: ['Civ. Code § 1812.533(b)(1)', 'Civ. Code § 1812.5095(b)(9)'],
     binding: { via: 'test', testId: 'T61.no-fee-in-window' },
-    surfaces: ['/how-it-works', '/terms', '/refer', '/partner/sheet', '/partner/standing'],
+    /*
+     * `/` AND `/enquire` ADDED, and they are the reason this claim exists at all.
+     *
+     * This is the single strongest thing the registry offers a household, and it was
+     * question seven of eight in an FAQ a thousand pixels tall, on a page a frightened
+     * reader reaches only if she has already decided. The code knew: the comment beside
+     * its render on /how-it-works says so, and instruments the section to find out
+     * whether anybody gets there.
+     *
+     * "What if I pick the wrong person" is the fear that stops somebody pressing the
+     * button. The answer is legally bound and true, and it now appears where the
+     * question is actually being asked.
+     */
+    surfaces: ['/', '/enquire', '/how-it-works', '/terms', '/refer', '/partner/sheet',
+      '/partner/standing'],
     review: 'on-change',
     owner: 'counsel',
   },
