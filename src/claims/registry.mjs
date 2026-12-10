@@ -130,7 +130,19 @@ export const CLAIMS = [
      * and refuses any id this register does not permit on that surface, which makes the
      * document a rendering of the register rather than a copy of it.
      */
-    surfaces: ['/', '/how-it-works', '/vetting', '/partner/sheet', '/partner/standing'],
+    /*
+     * `/apply` ADDED. The provider application form retyped this sentence twice, in the
+     * hint on its licence field — "We check it against the Board of Registered Nursing
+     * or the BVNPT, and we look at the licence itself before you are referred to
+     * anyone." That is this claim, in a nurse's own words, on the one surface where the
+     * nurse being screened reads it.
+     *
+     * Rendering it from the register rather than retyping it is the whole point: the
+     * sentence goes dark the month the inspections stop, on the application form as well
+     * as on the marketing pages.
+     */
+    surfaces: ['/', '/apply', '/how-it-works', '/vetting', '/partner/sheet',
+      '/partner/standing'],
     review: 'monthly',
     owner: 'operator',
   },
