@@ -284,6 +284,92 @@ describe('the operator path still gets the sentence', () => {
   });
 });
 
+describe("the reason is the operator's to read, which is I12's second clause", () => {
+  /*
+   * 0064 closed the first half of I12 and opened the second. The predicate it
+   * consolidated returns the SENTENCE — the nurse's name and which required credential
+   * has lapsed — and it was SECURITY DEFINER with no caller check, in a schema where no
+   * migration has ever revoked EXECUTE from PUBLIC. So every role could call it,
+   * `ccn_app` under a household claim included, and a family holds both arguments: their
+   * own shortlist id and the provider ids on their own bench are rendered on the page.
+   *
+   * INVARIANTS.md: "An ineligible provider must not reach the client, and the reason
+   * must not reach them either." The insert policy refuses generically on purpose, and
+   * the test above asserts the refusal names neither the provider nor the credential —
+   * while this function handed back the same sentence through a different door.
+   *
+   * Before 0064 the text lived in `assert_bench_eligible()`, a TRIGGER function, which
+   * Postgres refuses to call directly. Consolidating it made it callable, and nothing in
+   * the consolidation said so.
+   */
+  async function asHousehold<T>(fn: (tx: never) => Promise<T>): Promise<T> {
+    return asClaims(db, household(), fn as never) as Promise<T>;
+  }
+
+  it('refuses a household the text form outright', async () => {
+    await expect(
+      asHousehold((tx) => (tx as unknown as {
+        query: (sql: string, p: unknown[]) => Promise<unknown>;
+      }).query(
+        `SELECT provider_referral_refusal($1::uuid, $2::uuid) AS why`,
+        [providerId, shortlistId])),
+    ).rejects.toThrow(/permission denied/i);
+  });
+
+  it('and still answers the boolean, because the view and the policy need it', async () => {
+    /*
+     * The half that must NOT be closed. `v_shortlist_items_client` is
+     * `security_invoker = true`, so its `appears_available` column is evaluated under
+     * the household's own claim, and `shortlist_requests_household_insert` calls the
+     * same function. Revoking the text form without making the boolean SECURITY DEFINER
+     * would have turned the household's own bench into an error.
+     */
+    const rows = await asClaims(db, household(), (tx) => tx.query<{ ok: boolean }>(
+      `SELECT provider_referable_to_case($1::uuid, $2::uuid) AS ok`,
+      [providerId, shortlistId]));
+    expect(rows[0]?.ok, 'the household cannot evaluate its own bench').toBe(true);
+  });
+
+  it('and the bench screen the household reads still renders', async () => {
+    // The end-to-end version of the assertion above: the column, not the function.
+    expect(await viewSaysAvailable()).toBe(true);
+  });
+
+  it('leaves the operator able to read it, which is the whole point of a grant', async () => {
+    const [row] = await db.query<{ why: string | null }>(
+      `SELECT provider_referral_refusal($1::uuid, $2::uuid) AS why`,
+      [providerId, shortlistId]);
+    expect(row!.why, 'an eligible provider has no refusal').toBeNull();
+
+    const [n] = await db.query<{ n: string }>(
+      `SELECT count(*)::text AS n FROM information_schema.role_routine_grants
+        WHERE routine_name = 'provider_referral_refusal' AND grantee = 'ccn_console'
+          AND privilege_type = 'EXECUTE'`);
+    expect(Number(n!.n), 'ccn_console cannot execute it, so publishing a bench breaks')
+      .toBeGreaterThan(0);
+  });
+
+  it('and PUBLIC holds no execute on it', async () => {
+    /*
+     * Read from the catalogue rather than from the migration file, for the reason
+     * `tests/continuity.test.ts` gives: the file is what was written and the catalogue is
+     * what is running.
+     */
+    const [row] = await db.query<{ granted: boolean }>(
+      `SELECT has_function_privilege('public',
+         'provider_referral_refusal(uuid,uuid)', 'EXECUTE') AS granted`);
+    expect(row!.granted, 'EXECUTE on the refusal text is back with PUBLIC').toBe(false);
+
+    // And the boolean is deliberately NOT revoked, so this is a decision rather than a
+    // blanket sweep that happened to catch one of them.
+    const [b] = await db.query<{ granted: boolean }>(
+      `SELECT has_function_privilege('public',
+         'provider_referable_to_case(uuid,uuid)', 'EXECUTE') AS granted`);
+    expect(b!.granted, 'the boolean was revoked too, which breaks the client view')
+      .toBe(true);
+  });
+});
+
 describe('the predicate is the only implementation', () => {
   it('is what the bench trigger raises', async () => {
     const [fn] = await db.query<{ src: string }>(
