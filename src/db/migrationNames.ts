@@ -86,4 +86,5 @@ export const MIGRATION_NAMES: readonly string[] = [
   '0064_i12_holds_after_the_bench_is_published.sql',
   '0065_indexes_the_comments_already_assumed.sql',
   '0066_the_reason_is_the_operators_to_read.sql',
+  '0067_the_public_platform_can_drop_its_privileges.sql',
 ];
